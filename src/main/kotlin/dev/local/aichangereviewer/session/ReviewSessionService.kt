@@ -1,5 +1,7 @@
 package dev.local.aichangereviewer.session
 
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
@@ -31,6 +33,7 @@ class ReviewSessionService(private val project: Project) : Disposable {
     private val publishGeneration = AtomicInteger()
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
     private val model = ChangeModel(lock) { stateRef.get() == CaptureState.CAPTURING }
+    private val review = HunkActions(project, model)
     private val filter = ChangeFilter(project) { maxFileBytes }
 
     @Volatile
@@ -82,6 +85,9 @@ class ReviewSessionService(private val project: Project) : Disposable {
 
     val changes: List<FileChange>
         get() = model.copyChanges()
+
+    val progress: ReviewProgress
+        get() = model.progress()
 
     fun startCapture() {
         val stale = synchronized(lock) {
@@ -196,6 +202,18 @@ class ReviewSessionService(private val project: Project) : Disposable {
         publishSnapshot()
     }
 
+    fun acceptHunk(path: String, hunkId: String): ReviewResult = finishReview(review.acceptHunk(path, hunkId))
+
+    fun rejectHunk(path: String, hunkId: String): ReviewResult = finishReview(review.rejectHunk(path, hunkId))
+
+    fun acceptFile(path: String): ReviewResult = finishReview(review.acceptFile(path))
+
+    fun rejectFile(path: String): ReviewResult = finishReview(review.rejectFile(path))
+
+    fun acceptSession(): ReviewResult = finishReview(review.acceptSession())
+
+    fun rejectSession(): ReviewResult = finishReview(review.rejectSession())
+
     fun snapshot(): SessionSnapshot {
         return synchronized(lock) {
             SessionSnapshot(
@@ -204,6 +222,7 @@ class ReviewSessionService(private val project: Project) : Disposable {
                 projectName = project.name,
                 startedAt = session?.startedAt,
                 changes = model.copyChanges(),
+                progress = model.progress(),
             )
         }
     }
@@ -258,6 +277,28 @@ class ReviewSessionService(private val project: Project) : Disposable {
         project.messageBus.syncPublisher(SESSION_TOPIC).sessionChanged(snapshot())
     }
 
+    private fun finishReview(result: ReviewResult): ReviewResult {
+        if (result is ReviewResult.Conflict) {
+            notifyConflict(result.message)
+        }
+        publishSnapshot()
+        return result
+    }
+
+    private fun notifyConflict(message: String) {
+        if (project.isDisposed) {
+            return
+        }
+        val groups = NotificationGroupManager.getInstance()
+        if (!groups.isGroupRegistered(NOTIFICATION_GROUP)) {
+            log.warn(message)
+            return
+        }
+        groups.getNotificationGroup(NOTIFICATION_GROUP)
+            .createNotification("AI Change Reviewer", message, NotificationType.WARNING)
+            .notify(project)
+    }
+
     private fun cancelPublishLocked() {
         pendingPublish?.cancel(false)
         pendingPublish = null
@@ -267,6 +308,7 @@ class ReviewSessionService(private val project: Project) : Disposable {
     companion object {
         const val DEFAULT_NOTIFICATION_DELAY_MILLIS: Long = 150L
         const val DEFAULT_EXTERNAL_REFRESH_INTERVAL_MILLIS: Long = 1_000L
+        const val NOTIFICATION_GROUP: String = "AI Change Reviewer"
 
         val TOPIC: Topic<CaptureStateListener> = Topic.create(
             "AI Change Reviewer capture state",

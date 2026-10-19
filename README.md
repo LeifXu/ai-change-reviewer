@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前里程碑：**M1**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），并在工具窗口里列出这次会话中创建、修改、删除或重命名的文件。
+当前里程碑：**M2**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk，并在工具窗口里按 hunk 接受或拒绝。编辑器里的绿/红高亮、行内按钮和上一个/下一个属于 M3，这一版还没有。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -36,6 +36,15 @@
 - 改回基线后，该文件从变更集合中消失
 - 对同一文件的一串写入合并成一条记录
 - Stop capture 卸下监听并冻结当时的记录
+- 新增、删除、修改、多段 hunk、新建文件、删除文件，以及 CRLF / 行尾换行差异都会算出 hunk
+- 无关编辑之后，未改动的 hunk id 保持不变，已接受或已拒绝的状态还在
+- Accept 只推进基线，不写文件，该 hunk 不再处于 pending
+- Reject 只回退选中的 hunk，其余 hunk 还在；回退是一条名为 “Reject AI change” 的可撤销命令
+- 检测到变更后又改了该区域时，Reject 报冲突且不写文件
+- Reject all 在第一个冲突处停下，并保留已经回退的 hunk
+- 进度是已审阅 / 总数
+- 拒绝新建文件的全部 hunk 会把内容清空，但不会删除文件
+- 拒绝已删除文件时，只有路径空着才恢复内容，否则报冲突
 
 ### 启动沙箱 IDE
 
@@ -50,7 +59,13 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 - 右侧工具窗口 **AI Change Reviewer**（也可从 View | Tool Windows 打开）
 - 主菜单 **Tools | AI Change Reviewer**
 - 工具窗口顶部工具栏与 Tools 菜单是同一组已注册动作：Start capture、Stop capture
-- 窗口内显示当前项目名、**Idle** 或 **Capturing**、会话 id，以及本次会话里变更文件的路径、类型和数量
+- 窗口内显示当前项目名、**Idle** 或 **Capturing**、会话 id、变更文件数量，以及 **Reviewed: x/y**
+- 每个文件行带有 hunk 总数和仍 pending 的数量。选中文件后列出 hunk 的行号、类型和短预览，可以 Accept、Reject、Accept all、Reject all、Accept session、Reject session、Open、Show diff
+- Open 用 `OpenFileDescriptor` 跳到该 hunk 所在行。Show diff 用平台的 `DiffManager.showDiff`
+- Hunk 由公开 API `ComparisonManager.compareLines` 计算，策略是 `ComparisonPolicy.DEFAULT`，空白和换行差异都保留。id 是类型加上前后文本的 SHA-256 前 16 位，再加这段文本在文件里的出现序号。两边至少隔着一行没改的内容时，别处的编辑不会改变 id，已经接受或拒绝的状态还在。紧挨着的改动会合成一个 hunk。两段完全相同的文本共用签名，去掉前面一段后，后面那段的序号会变
+- Accept 不写文件。Reject 只通过 Document 上的 `WriteCommandAction` 回退那一段，命令名为 “Reject AI change”
+- 新建文件的 hunk 全部拒绝后，文件内容被清空，文件本身仍留在磁盘上
+- 已删除文件只有在路径空闲时才会被恢复；路径上已经有文件则报冲突，不覆盖
 
 Start capture 只登记会话并挂上监听，不会先读完整棵项目。某个文件第一次即将变化时，才把它当时的内容记为基线。捕获期间，插件用 `LocalFileSystem.addRootsToWatch` 监听各内容根，并大约每秒异步调用一次 `VfsUtil.markDirty` + `RefreshQueue.refresh`（只覆盖内容根，不在 EDT 上读文件内容）。窗口重新激活时也会刷一次。Stop capture 卸下监听、取消计时器并 `removeWatchedRoots`，工具窗口仍保留这次会话的文件列表。
 
@@ -90,7 +105,7 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 ./gradlew buildPlugin
 ```
 
-zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.2.1.zip`。
+zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.3.0.zip`。
 
 结构检查：
 
@@ -116,8 +131,8 @@ zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.2.1.zi
 ## 路线图
 
 - **M0** 可运行的插件工程与测试入口：工具窗口、捕获会话状态、Start / Stop 动作。
-- **M1** 文件快照与变更检测：Document / VFS 监听、排除规则、防抖、去重。基线包含捕获开始前已经存在的未提交改动。（当前）
-- **M2** Diff 与按 hunk 审阅。
-- **M3** 编辑器 UI：新增为绿色、删除为红色；按 hunk 接受或拒绝；上一个 / 下一个；进度（如 2/5）；全部接受 / 全部拒绝；多文件摘要。使用平台自带的编辑器组件。
+- **M1** 文件快照与变更检测：Document / VFS 监听、排除规则、防抖、去重。基线包含捕获开始前已经存在的未提交改动。
+- **M2** Diff 与按 hunk 审阅：行级 hunk、稳定 id、接受 / 拒绝、冲突时不写文件、工具窗口进度。（当前）
+- **M3** 编辑器 UI：新增为绿色、删除为红色；行内接受或拒绝；上一个 / 下一个。使用平台自带的编辑器组件。
 - **M4** 接入 Codex CLI 的 `agent-turn-complete` 通知（Windows 本机与 WSL）。完成通知不是开始基线。
 - **M5** 冲突处理、自动化测试与稳定性。

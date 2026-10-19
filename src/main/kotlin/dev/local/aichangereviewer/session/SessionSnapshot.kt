@@ -9,6 +9,7 @@ data class SessionSnapshot(
     val projectName: String,
     val startedAt: Long?,
     val changes: List<FileChange>,
+    val progress: ReviewProgress = ReviewProgress(0, 0),
 )
 
 internal data class CaptureSession(
