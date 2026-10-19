@@ -31,7 +31,7 @@
 - Tools 菜单与工具窗口工具栏共用的 Start capture / Stop capture 动作会更新状态和启用条件
 - 工具窗口在状态变化后刷新文案
 - 基线包含捕获开始前已经存在的磁盘内容和未保存 Document 文本，这些内容本身不算会话变更
-- IDE 内 Document 编辑、外部写入后的 VFS 刷新、创建、删除、重命名和移动都会记成每个文件一条记录
+- IDE 内 Document 编辑、外部写入（捕获期间由插件自己刷新内容根，测试不另行调用 VFS refresh）、创建、删除、重命名和移动都会记成每个文件一条记录
 - 项目内容根之外，以及 `.git`、`.idea`、`build`、`out`、`.gradle`、`node_modules`、`vendor` 下的文件被忽略
 - 改回基线后，该文件从变更集合中消失
 - 对同一文件的一串写入合并成一条记录
@@ -52,7 +52,11 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 - 工具窗口顶部工具栏与 Tools 菜单是同一组已注册动作：Start capture、Stop capture
 - 窗口内显示当前项目名、**Idle** 或 **Capturing**、会话 id，以及本次会话里变更文件的路径、类型和数量
 
-Start capture 只登记会话并挂上监听，不会先读完整棵项目。某个文件第一次即将变化时，才把它当时的内容记为基线。Stop capture 卸下监听，工具窗口仍保留这次会话的文件列表。
+Start capture 只登记会话并挂上监听，不会先读完整棵项目。某个文件第一次即将变化时，才把它当时的内容记为基线。捕获期间，插件用 `LocalFileSystem.addRootsToWatch` 监听各内容根，并大约每秒异步调用一次 `VfsUtil.markDirty` + `RefreshQueue.refresh`（只覆盖内容根，不在 EDT 上读文件内容）。窗口重新激活时也会刷一次。Stop capture 卸下监听、取消计时器并 `removeWatchedRoots`，工具窗口仍保留这次会话的文件列表。
+
+这个刷新是因为 2026.2 的原生 fsnotifier 虽然能看到磁盘写入，但 IDE 要等到窗口激活，或大约 15 秒的后台同步，才会把脏路径变成 VFS 事件。焦点一直留在 IDE 里时，`echo >> file` 不会在几秒内出现。
+
+**Windows / WSL（未在本环境验证）。** fsnotifier 经常把 `\\wsl$` 和 `\\wsl.localhost` 路径标成不可监听。周期刷新不依赖这次监听是否成功，所以这类项目仍应在一个刷新间隔内看到外部写入；Windows 本机盘上的 inotify 等价物（ReadDirectoryChanges）行为也没有在这里跑过。
 
 ### 仅用于界面预览的免费沙箱
 
@@ -86,7 +90,7 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 ./gradlew buildPlugin
 ```
 
-zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.2.0.zip`。
+zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.2.1.zip`。
 
 结构检查：
 

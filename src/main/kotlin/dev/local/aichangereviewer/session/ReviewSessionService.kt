@@ -40,6 +40,9 @@ class ReviewSessionService(private val project: Project) : Disposable {
     private var watcher: CaptureWatcher? = null
 
     @Volatile
+    private var externalRefresh: ExternalChangeRefresh? = null
+
+    @Volatile
     private var pendingPublish: ScheduledFuture<*>? = null
 
     private var session: CaptureSession? = null
@@ -58,6 +61,16 @@ class ReviewSessionService(private val project: Project) : Disposable {
     @Volatile
     var notificationDelayMillis: Long = DEFAULT_NOTIFICATION_DELAY_MILLIS
 
+    /**
+     * How often, while capturing, to ask the VFS to refresh project content roots.
+     * Zero disables the timer. Frame activation still refreshes. Not stored in IDE settings.
+     */
+    @Volatile
+    var externalRefreshIntervalMillis: Long = DEFAULT_EXTERNAL_REFRESH_INTERVAL_MILLIS
+
+    val externalRefreshActive: Boolean
+        get() = externalRefresh?.active == true
+
     val state: CaptureState
         get() = stateRef.get()
 
@@ -71,16 +84,19 @@ class ReviewSessionService(private val project: Project) : Disposable {
         get() = model.copyChanges()
 
     fun startCapture() {
-        val staleWatcher = synchronized(lock) {
+        val stale = synchronized(lock) {
             if (stateRef.get() == CaptureState.CAPTURING) {
                 log.info("Capture state for '${project.name}' is already ${CaptureState.CAPTURING}")
                 return
             }
             val previousWatcher = watcher
+            val previousRefresh = externalRefresh
             watcher = null
-            previousWatcher
+            externalRefresh = null
+            previousWatcher to previousRefresh
         }
-        staleWatcher?.shutdown()
+        stale.first?.shutdown()
+        stale.second?.shutdown()
 
         val epochForWatcher = synchronized(lock) {
             if (stateRef.get() == CaptureState.CAPTURING) {
@@ -121,6 +137,30 @@ class ReviewSessionService(private val project: Project) : Disposable {
             created.shutdown()
             return
         }
+        val refresh = ExternalChangeRefresh(
+            project = project,
+            intervalMillis = { externalRefreshIntervalMillis },
+            isCapturing = { stateRef.get() == CaptureState.CAPTURING && activeEpoch == epochForWatcher },
+        )
+        val refreshInstalled = synchronized(lock) {
+            if (stateRef.get() != CaptureState.CAPTURING || activeEpoch != epochForWatcher) {
+                false
+            } else {
+                externalRefresh = refresh
+                true
+            }
+        }
+        if (!refreshInstalled) {
+            refresh.shutdown()
+            created.shutdown()
+            synchronized(lock) {
+                if (watcher === created) {
+                    watcher = null
+                }
+            }
+            return
+        }
+        refresh.start()
         log.info("Capture state for '${project.name}' changed from ${CaptureState.IDLE} to ${CaptureState.CAPTURING}")
         log.info("Started capture session ${sessionId.orEmpty()} for '${project.name}'")
         project.messageBus.syncPublisher(TOPIC).stateChanged(CaptureState.CAPTURING)
@@ -135,17 +175,20 @@ class ReviewSessionService(private val project: Project) : Disposable {
             }
             activeEpoch = epoch.incrementAndGet()
             val previousWatcher = watcher
+            val previousRefresh = externalRefresh
             watcher = null
+            externalRefresh = null
             cancelPublishLocked()
             session = session?.copy(stoppedAt = System.currentTimeMillis())
             stateRef.set(CaptureState.IDLE)
-            previousWatcher
+            previousWatcher to previousRefresh
         }
         if (previous == null) {
             log.info("Capture state for '${project.name}' is already ${CaptureState.IDLE}")
             return
         }
-        previous.shutdown()
+        previous.first?.shutdown()
+        previous.second?.shutdown()
         val count = changes.size
         log.info("Capture state for '${project.name}' changed from ${CaptureState.CAPTURING} to ${CaptureState.IDLE}")
         log.info("Stopped capture session ${sessionId.orEmpty()} for '${project.name}' with $count file(s)")
@@ -176,12 +219,15 @@ class ReviewSessionService(private val project: Project) : Disposable {
         val previous = synchronized(lock) {
             activeEpoch = epoch.incrementAndGet()
             val previousWatcher = watcher
+            val previousRefresh = externalRefresh
             watcher = null
+            externalRefresh = null
             cancelPublishLocked()
             stateRef.set(CaptureState.IDLE)
-            previousWatcher
+            previousWatcher to previousRefresh
         }
-        previous?.shutdown()
+        previous.first?.shutdown()
+        previous.second?.shutdown()
     }
 
     private fun schedulePublish() {
@@ -220,6 +266,7 @@ class ReviewSessionService(private val project: Project) : Disposable {
 
     companion object {
         const val DEFAULT_NOTIFICATION_DELAY_MILLIS: Long = 150L
+        const val DEFAULT_EXTERNAL_REFRESH_INTERVAL_MILLIS: Long = 1_000L
 
         val TOPIC: Topic<CaptureStateListener> = Topic.create(
             "AI Change Reviewer capture state",

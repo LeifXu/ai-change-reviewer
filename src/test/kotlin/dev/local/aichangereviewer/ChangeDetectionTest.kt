@@ -16,6 +16,8 @@ import dev.local.aichangereviewer.session.FileContent
 import dev.local.aichangereviewer.session.ReviewSessionService
 import dev.local.aichangereviewer.toolwindow.ReviewToolWindowPanel
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 
 class ChangeDetectionTest : BasePlatformTestCase() {
 
@@ -25,6 +27,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
     override fun setUp() {
         super.setUp()
         service().notificationDelayMillis = 0
+        service().externalRefreshIntervalMillis = 0
     }
 
     override fun tearDown() {
@@ -99,6 +102,57 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         assertEquals(ChangeKind.MODIFIED, change.kind)
         assertEquals("disk-base", (change.baseline as FileContent.Text).text)
         assertTrue((change.current as FileContent.Text).text.contains("from-outside"))
+    }
+
+    fun testExternalNioWriteIsDetectedWithoutExplicitRefresh() {
+        val file = localFile("src/polled.txt", "base-line")
+        val ignored = File(localIoRoot, "build/ignored.txt")
+        ignored.parentFile.mkdirs()
+        ignored.writeText("skip")
+
+        service().externalRefreshIntervalMillis = 40
+        service().startCapture()
+        assertTrue(service().externalRefreshActive)
+
+        Files.write(
+            File(file.path).toPath(),
+            "\nfrom-nio".toByteArray(),
+            StandardOpenOption.APPEND,
+        )
+        Files.write(
+            ignored.toPath(),
+            "\nstill-skip".toByteArray(),
+            StandardOpenOption.APPEND,
+        )
+
+        val deadline = System.currentTimeMillis() + 8_000
+        while (
+            service().changes.none { it.path.endsWith("/polled.txt") } &&
+            System.currentTimeMillis() < deadline
+        ) {
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            Thread.sleep(25)
+        }
+
+        val change = changeEnding("polled.txt")
+        assertEquals(ChangeKind.MODIFIED, change.kind)
+        assertEquals("base-line", (change.baseline as FileContent.Text).text)
+        assertTrue((change.current as FileContent.Text).text.contains("from-nio"))
+        assertTrue(service().changes.none { it.path.contains("/build/") })
+
+        service().stopCapture()
+        assertFalse(service().externalRefreshActive)
+        Files.write(
+            File(file.path).toPath(),
+            "\nafter-stop".toByteArray(),
+            StandardOpenOption.APPEND,
+        )
+        val quietUntil = System.currentTimeMillis() + 200
+        while (System.currentTimeMillis() < quietUntil) {
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            Thread.sleep(20)
+        }
+        assertFalse((service().changes.single().current as FileContent.Text).text.contains("after-stop"))
     }
 
     fun testCreateDeleteAndRename() {

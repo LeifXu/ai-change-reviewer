@@ -48,6 +48,12 @@ internal class ChangeModel(
             val baseline = baselines[path] ?: return false
             val origin = originalPaths[path] ?: path
             val previous = changes[path]
+            if (same(baseline, current) && origin == path) {
+                return changes.remove(path) != null
+            }
+            if (previous != null && previous.originalPath == origin && same(previous.current, current)) {
+                return false
+            }
             put(path, origin, baseline, current, previous?.firstChangedAt ?: now, now)
             return true
         }
