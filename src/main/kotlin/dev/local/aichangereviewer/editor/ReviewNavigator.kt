@@ -92,7 +92,14 @@ internal object ReviewNavigator {
         val offset = location.hunk.startOffset2.coerceIn(0, opened.document.textLength)
         opened.caretModel.moveToOffset(offset)
         val landed = opened.offsetToLogicalPosition(offset)
-        opened.scrollingModel.scrollTo(LogicalPosition(landed.line, 0), ScrollType.CENTER)
+        val scrolling = opened.scrollingModel
+        if (MotionGate.smoothScroll(project)) {
+            scrolling.enableAnimation()
+        } else {
+            scrolling.disableAnimation()
+        }
+        scrolling.scrollTo(LogicalPosition(landed.line, 0), ScrollType.CENTER)
+        project.service<EditorReviewHost>().pulse(opened, location.hunk.id)
         EditorNotifications.getInstance(project).updateAllNotifications()
     }
 }

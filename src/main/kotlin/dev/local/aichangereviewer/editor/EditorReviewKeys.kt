@@ -10,4 +10,5 @@ internal object EditorReviewKeys {
     const val GUTTER: String = "gutter"
     const val DELETED: String = "deleted"
     const val CONTROLS: String = "controls"
+    const val RESTORED: String = "restored"
 }

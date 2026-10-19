@@ -24,6 +24,59 @@ internal object ReviewColors {
     val buttonForeground: Color = JBColor(Color(0x1F, 0x23, 0x28), Color(0xE6, 0xED, 0xF3))
     val buttonBorder: Color = JBColor(Color(0xD0, 0xD7, 0xDE), Color(0x6E, 0x76, 0x81))
 
+    val acceptFill: Color = JBColor(Color(0xE5, 0xF4, 0xEA), Color(0x1C, 0x3A, 0x2C))
+    val acceptFillHover: Color = JBColor(Color(0xC9, 0xE8, 0xD4), Color(0x27, 0x52, 0x3C))
+    val acceptFillPressed: Color = JBColor(Color(0xB0, 0xDC, 0xC0), Color(0x1A, 0x30, 0x26))
+    val acceptText: Color = JBColor(Color(0x1B, 0x6B, 0x3A), Color(0xB7, 0xE4, 0xC7))
+    val rejectFill: Color = JBColor(Color(0xF4, 0xF5, 0xF7), Color(0x2A, 0x2E, 0x34))
+    val rejectFillHover: Color = JBColor(Color(0xF8, 0xE4, 0xE2), Color(0x4A, 0x2C, 0x2C))
+    val rejectFillPressed: Color = JBColor(Color(0xF0, 0xD2, 0xCF), Color(0x3A, 0x24, 0x24))
+    val rejectText: Color = JBColor(Color(0x3D, 0x44, 0x4D), Color(0xD0, 0xD7, 0xDE))
+    val rejectTextHover: Color = JBColor(Color(0xA1, 0x3A, 0x32), Color(0xF0, 0xB4, 0xAE))
+    val ghostFill: Color = JBColor(Color(0, 0, 0, 0), Color(0, 0, 0, 0))
+    val ghostFillHover: Color = JBColor(Color(0xE8, 0xEA, 0xED), Color(0x33, 0x38, 0x3E))
+    val ghostText: Color = JBColor(Color(0x57, 0x60, 0x6A), Color(0x9D, 0xA7, 0xB3))
+    val pillBorder: Color = JBColor(Color(0, 0, 0, 28), Color(255, 255, 255, 36))
+    val restoredBackground: Color = JBColor(Color(0xFF, 0xF4, 0xD8), Color(0x3E, 0x34, 0x22))
+    val flashToward: Color = JBColor(Color(0xFF, 0xFF, 0xFF), Color(0xE8, 0xF6, 0xEE))
+    val barFill: Color = JBColor(Color(255, 255, 255, 210), Color(32, 36, 42, 220))
+    val barBorder: Color = JBColor(Color(0, 0, 0, 28), Color(255, 255, 255, 32))
+    val barTrack: Color = JBColor(Color(0, 0, 0, 18), Color(255, 255, 255, 28))
+    val barProgress: Color = JBColor(Color(0x3D, 0x8B, 0x5F), Color(0x6F, 0xC2, 0x8E))
+    val unsavedDot: Color = JBColor(Color(0xD9, 0x8A, 0x1C), Color(0xE0, 0xB0, 0x50))
+    val mutedText: Color = JBColor(Color(0x6E, 0x77, 0x81), Color(0x8B, 0x94, 0x9E))
+    val badgeFill: Color = JBColor(Color(0xE8, 0xEC, 0xF1), Color(0x2E, 0x34, 0x3B))
+    val badgeText: Color = JBColor(Color(0x3D, 0x44, 0x4D), Color(0xD0, 0xD7, 0xDE))
+    val captureDot: Color = JBColor(Color(0x2F, 0x9E, 0x5A), Color(0x6F, 0xC2, 0x8E))
+    val idleDot: Color = JBColor(Color(0xB0, 0xB8, 0xC2), Color(0x6E, 0x76, 0x81))
+
+    fun pillFill(control: HunkControl, hover: Float, pressed: Boolean): Color {
+        val amount = hover.coerceIn(0f, 1f)
+        return when (control) {
+            HunkControl.ACCEPT -> mixNamed(
+                acceptFill,
+                if (pressed) acceptFillPressed else acceptFillHover,
+                if (pressed) 1f else amount,
+            )
+            HunkControl.REJECT -> mixNamed(
+                rejectFill,
+                if (pressed) rejectFillPressed else rejectFillHover,
+                if (pressed) 1f else amount,
+            )
+            HunkControl.DIFF -> mixNamed(ghostFill, ghostFillHover, if (pressed) 1f else amount)
+        }
+    }
+
+    fun pillText(control: HunkControl, hover: Float): Color {
+        return when (control) {
+            HunkControl.ACCEPT -> acceptText
+            HunkControl.REJECT -> mixNamed(rejectText, rejectTextHover, hover.coerceIn(0f, 1f))
+            HunkControl.DIFF -> ghostText
+        }
+    }
+
+    private fun mixNamed(from: Color, to: Color, amount: Float): Color = Motion.mix(from, to, amount)
+
     /** Used when [DiffColors.DIFF_DELETED] has no reddish background. */
     val fallbackDeletedBackgroundLight: Color = Color(0xF6, 0xE6, 0xE4)
     val fallbackDeletedBackgroundDark: Color = Color(0x3E, 0x2E, 0x2E)

@@ -8,15 +8,21 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.editor.EditorReviewHost
+import dev.local.aichangereviewer.editor.Motion
+import dev.local.aichangereviewer.editor.MotionGate
+import dev.local.aichangereviewer.editor.ReviewColors
 import dev.local.aichangereviewer.external.AgentTurnLog
 import dev.local.aichangereviewer.editor.ReviewDiff
+import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.CaptureStateListener
 import dev.local.aichangereviewer.session.FileChange
 import dev.local.aichangereviewer.session.HunkKind
@@ -27,14 +33,18 @@ import dev.local.aichangereviewer.session.SessionListener
 import dev.local.aichangereviewer.session.SessionSnapshot
 import dev.local.aichangereviewer.session.label
 import java.awt.BorderLayout
+import java.awt.Cursor
+import java.awt.FlowLayout
 import java.awt.GridLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.ListSelectionModel
+import javax.swing.Timer
 
 /**
  * Native tool-window body: capture state, changed files, and the hunks of the selected file.
@@ -52,6 +62,11 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val changeCountLabel = JBLabel()
     private val progressLabel = JBLabel()
     private val turnsLabel = JBLabel()
+    private val captureDot = CaptureDot()
+    private val progressBar = ThinProgress()
+    private var barValue = 0
+    private var barTarget = 0
+    private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
     private val listModel = DefaultListModel<String>()
     private val changeList = JBList(listModel)
     private val hunkModel = DefaultListModel<String>()
@@ -105,21 +120,37 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         border = JBUI.Borders.empty(12)
         preferredSize = JBUI.size(520, 480)
 
-        changeList.emptyText.text = "No file changes"
         changeList.visibleRowCount = 6
         changeList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        hunkList.emptyText.text = "No hunks"
+        changeList.cellRenderer = FileChangeRenderer()
+        changeList.fixedCellHeight = JBUI.scale(36)
+        hunkList.emptyText.text = "No hunks in this file"
         hunkList.visibleRowCount = 8
         hunkList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        hunkList.cellRenderer = HunkRenderer()
+        hunkList.fixedCellHeight = JBUI.scale(32)
+        chromeTimer.isRepeats = true
+        styleButtons()
 
+        val statusRow = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+            isOpaque = false
+            add(captureDot)
+            add(captureStateLabel)
+        }
         val details = JBPanel<JBPanel<*>>().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             alignmentX = LEFT_ALIGNMENT
+            isOpaque = false
+            add(sectionLabel("Session"))
+            add(statusRow)
             add(projectNameLabel)
-            add(captureStateLabel)
             add(sessionLabel)
+            add(Box.createVerticalStrut(JBUI.scale(8)))
+            add(sectionLabel("Progress"))
             add(changeCountLabel)
             add(progressLabel)
+            add(progressBar)
+            add(Box.createVerticalStrut(JBUI.scale(6)))
             add(turnsLabel)
         }
         reviewActionPanel.add(acceptButton)
@@ -191,6 +222,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
 
     override fun dispose() {
         disposed = true
+        chromeTimer.stop()
         log.debug("Disposed AI Change Reviewer tool window for '${project.name}'")
     }
 
@@ -278,6 +310,23 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             changeCountLabel.text = "Changes: ${snapshot.changes.size}"
             progressLabel.text = snapshot.progress.label()
             turnsLabel.text = turnsLine(snapshot.sessionId)
+            captureDot.active = snapshot.state == CaptureState.CAPTURING
+            val fraction = if (snapshot.progress.total == 0) {
+                0f
+            } else {
+                snapshot.progress.reviewed.toFloat() / snapshot.progress.total.toFloat()
+            }
+            barTarget = (fraction.coerceIn(0f, 1f) * 1000f).toInt()
+            if (!MotionGate.active(project)) {
+                barValue = barTarget
+                progressBar.fraction = barValue / 1000f
+                progressBar.repaint()
+                captureDot.phase = 1f
+                chromeTimer.stop()
+            } else {
+                kickChrome()
+            }
+            renderEmpty(snapshot.state, snapshot.changes.isEmpty())
             listModel.clear()
             for (change in snapshot.changes) {
                 listModel.addElement(fileRow(change))
@@ -364,6 +413,95 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         val total = pending + change.reviewedHunks
         val hunks = if (total == 1) "1 hunk" else "$total hunks"
         return change.displayLabel(project.basePath) + "  $hunks, $pending pending"
+    }
+
+    private fun styleButtons() {
+        styleButton(acceptButton, primary = true)
+        styleButton(rejectButton, primary = false)
+        styleButton(acceptFileButton, primary = true)
+        styleButton(rejectFileButton, primary = false)
+        styleButton(acceptSessionButton, primary = true)
+        styleButton(rejectSessionButton, primary = false)
+        styleButton(openButton, primary = false)
+        styleButton(diffButton, primary = false)
+    }
+
+    private fun styleButton(button: JButton, primary: Boolean) {
+        button.isFocusPainted = false
+        button.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        button.putClientProperty("JButton.buttonType", if (primary) "default" else "borderless")
+    }
+
+    private fun sectionLabel(title: String): JBLabel {
+        return JBLabel(title).apply {
+            foreground = ReviewColors.mutedText
+            font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
+            border = JBUI.Borders.empty(2, 0, 2, 0)
+            alignmentX = LEFT_ALIGNMENT
+        }
+    }
+
+    private fun renderEmpty(state: CaptureState, noChanges: Boolean) {
+        val empty = changeList.emptyText
+        empty.clear()
+        if (!noChanges) {
+            empty.text = "No file changes"
+            return
+        }
+        if (state == CaptureState.IDLE) {
+            empty.appendLine("Nothing to review yet", SimpleTextAttributes.REGULAR_ATTRIBUTES, null)
+            empty.appendLine(
+                "Start a capture, then review what an agent edits.",
+                SimpleTextAttributes.GRAYED_ATTRIBUTES,
+                null,
+            )
+            empty.appendLine("Start capture", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { _ ->
+                if (!project.isDisposed) {
+                    service().startCapture()
+                }
+            }
+        } else {
+            empty.appendLine("No changes yet", SimpleTextAttributes.REGULAR_ATTRIBUTES, null)
+            empty.appendLine(
+                "Edits show up here while capture is running.",
+                SimpleTextAttributes.GRAYED_ATTRIBUTES,
+                null,
+            )
+        }
+    }
+
+    private fun kickChrome() {
+        if (!chromeTimer.isRunning) {
+            chromeTimer.start()
+        }
+    }
+
+    private fun onChromeTick() {
+        if (disposed || project.isDisposed) {
+            chromeTimer.stop()
+            return
+        }
+        val delta = barTarget - barValue
+        if (delta != 0) {
+            val step = maxOf(8, kotlin.math.abs(delta) / 6)
+            barValue = if (kotlin.math.abs(delta) <= step) barTarget else barValue + step * delta.sign()
+            progressBar.fraction = barValue / 1000f
+            progressBar.repaint()
+        }
+        val pulsing = snapshot.state == CaptureState.CAPTURING && MotionGate.active(project)
+        if (pulsing) {
+            captureDot.phase = CaptureDot.pulse(System.currentTimeMillis())
+            captureDot.repaint()
+        }
+        if (delta == 0 && !pulsing) {
+            chromeTimer.stop()
+        }
+    }
+
+    private fun Int.sign(): Int = when {
+        this > 0 -> 1
+        this < 0 -> -1
+        else -> 0
     }
 
     private fun emptySnapshot(): SessionSnapshot {

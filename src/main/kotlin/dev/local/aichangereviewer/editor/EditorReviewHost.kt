@@ -11,6 +11,8 @@ import com.intellij.openapi.editor.event.EditorFactoryEvent
 import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.event.EditorMouseEvent
 import com.intellij.openapi.editor.event.EditorMouseListener
+import com.intellij.openapi.editor.event.EditorMouseMotionListener
+import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
@@ -60,8 +62,38 @@ class EditorReviewHost(private val project: Project) : Disposable {
                 return
             }
             val control = renderer.controlAt(editor, point.x - bounds.x) ?: return
+            decorations(editor)?.press(renderer, control)
             event.consume()
             renderer.perform(project, control)
+        }
+    }
+
+    private val motionListener = object : EditorMouseMotionListener {
+        override fun mouseMoved(event: EditorMouseEvent) {
+            val editor = event.editor
+            if (editor.project != project || editor.isDisposed) {
+                return
+            }
+            val decorations = decorations(editor)
+            if (decorations == null) {
+                setHand(editor, false)
+                return
+            }
+            val point = event.mouseEvent.point
+            val inlay = event.inlay ?: editor.inlayModel.getElementAt(point)
+            val renderer = inlay?.renderer as? ReviewControlsRenderer
+            val bounds = inlay?.bounds
+            val control = if (renderer != null && bounds != null && bounds.contains(point)) {
+                renderer.controlAt(editor, point.x - bounds.x)
+            } else {
+                null
+            }
+            decorations.hover(renderer, control)
+            setHand(editor, control != null)
+            val tip = if (control != null && renderer != null) renderer.tooltip(control) else null
+            if (editor.contentComponent.toolTipText != tip) {
+                editor.contentComponent.toolTipText = tip
+            }
         }
     }
 
@@ -69,6 +101,7 @@ class EditorReviewHost(private val project: Project) : Disposable {
         val factory = EditorFactory.getInstance()
         factory.addEditorFactoryListener(factoryListener, this)
         factory.eventMulticaster.addEditorMouseListener(mouseListener, this)
+        factory.eventMulticaster.addEditorMouseMotionListener(motionListener, this)
         val bus = project.messageBus.connect(this)
         bus.subscribe(ReviewSessionService.SESSION_TOPIC, SessionListener { refreshLater() })
         bus.subscribe(ReviewSessionService.TOPIC, CaptureStateListener { refreshLater() })
@@ -76,6 +109,19 @@ class EditorReviewHost(private val project: Project) : Disposable {
     }
 
     internal fun decorations(editor: Editor): EditorDecorations? = editor.getUserData(DECORATIONS)
+
+    internal fun pulse(editor: Editor, hunkId: String) {
+        if (editor.project != project || editor.isDisposed) {
+            return
+        }
+        decorations(editor)?.pulse(hunkId)
+    }
+
+    private fun setHand(editor: Editor, hand: Boolean) {
+        val impl = editor as? EditorImpl ?: return
+        val cursor = if (hand) ReviewControlsRenderer.HAND else null
+        impl.setCustomCursor(CURSOR_OWNER, cursor)
+    }
 
     override fun dispose() {
         for (editor in EditorFactory.getInstance().editorList) {
@@ -154,5 +200,6 @@ class EditorReviewHost(private val project: Project) : Disposable {
     companion object {
         private val log = logger<EditorReviewHost>()
         private val DECORATIONS = com.intellij.openapi.util.Key.create<EditorDecorations>("ai.change.reviewer.decorations")
+        private const val CURSOR_OWNER: String = "ai.change.reviewer.cursor"
     }
 }

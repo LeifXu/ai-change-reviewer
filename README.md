@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前里程碑：**M4**（0.5.0）。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。
+当前版本：**0.6.0**（界面打磨，审阅逻辑仍是 M4）。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放圆角的 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
