@@ -1,2 +1,113 @@
-# ai-change-reviewer
-AI Change Reviewer: local GoLand plugin for Cursor-like AI change review
+# AI Change Reviewer
+
+个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
+
+当前里程碑：**M0**。插件可以安装、打开工具窗口，并用动作切换捕获会话状态（Idle / Capturing）。尚未检测文件变更。
+
+- 插件 id：`dev.local.aichangereviewer`
+- 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
+- 构建：Gradle 9.8.1、Kotlin 2.4.21、IntelliJ Platform Gradle Plugin 2.19.0、Java 25
+
+## 环境要求
+
+- **JDK 25**。编译、测试和沙箱 IDE 都按 IntelliJ Platform 2026.2 的字节码级别（Java 25）进行。
+- Gradle Wrapper 已提交。本机若只有 JDK 21，Gradle 进程可以先在 JDK 21 上启动，Foojay toolchain resolver 会再下载 JDK 25 供编译和测试使用。建议直接安装 JDK 25，并把 `JAVA_HOME` 指到它。
+- 网络需要能访问 Gradle Plugin Portal、Maven Central，以及 JetBrains IDE / 依赖仓库（首次构建会下载 GoLand 2026.2.3 与测试框架）。
+
+## 常用命令
+
+在仓库根目录执行。
+
+### 测试
+
+```bash
+./gradlew test
+```
+
+无界面运行 IntelliJ Platform 测试（`testFramework(TestFrameworkType.Platform)` + `BasePlatformTestCase`）。覆盖：
+
+- 能从项目取到 `ReviewSessionService`，初始状态为 Idle
+- `startCapture` / `stopCapture` 切换状态，重复调用保持当前状态
+- Tools 菜单与工具窗口工具栏共用的 Start capture / Stop capture 动作会更新状态和启用条件
+- 工具窗口在状态变化后刷新文案
+
+### 启动沙箱 IDE
+
+```bash
+./gradlew runIde
+```
+
+Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解析到的是 Linux 安装包；打出来的插件 zip 不含本机原生库，可以装到 Windows 上的 GoLand。
+
+打开项目后：
+
+- 右侧工具窗口 **AI Change Reviewer**（也可从 View | Tool Windows 打开）
+- 主菜单 **Tools | AI Change Reviewer**
+- 工具窗口顶部工具栏与 Tools 菜单是同一组已注册动作：Start capture、Stop capture
+- 窗口内显示当前项目名，以及 **Idle** 或 **Capturing**
+
+M0 的 “Capturing” 只表示会话标志已打开，不会监听文件。
+
+### 仅用于界面预览的免费沙箱
+
+`runIde` 仍然启动 GoLand 2026.2.3。那是安装目标和 `verifyPlugin` 的检查对象，GoLand 会要求许可证。
+
+2025.3（build 253）起，JetBrains 不再单独发布 IntelliJ IDEA Community。同一 build 线里不需要许可证的 IDE 是统一发行的 IntelliJ IDEA。`intellijPlatformTesting.runIde` 注册了预览任务，只改沙箱，不改主依赖：
+
+```bash
+./gradlew runIdePreview
+```
+
+它使用 `IntelliJPlatformType.IntellijIdea`、版本 `2026.2.3`（本环境解析为 IntelliJ IDEA 2026.2.3，build `IU-262.10968.63`）。官方说明里，统一发行版的核心功能免费，不需要授权或激活。本仓库在本机启动后核对过：没有许可证对话框，也没有登录；日志为 `Trial was not started, skipping paid plugins loading`，Tools 菜单和工具窗口可以操作。
+
+`test`、`buildPlugin`、`verifyPlugin` 仍针对 GoLand `GO-262.10968.67`。
+
+### 调试
+
+调试沙箱 IDE，而不是调试 Gradle 进程：
+
+```bash
+./gradlew runIde --debug-jvm
+```
+
+进程会在 `5005` 端口等待调试器（JDWP，挂起直到连上）。在 IDE 里新建 Remote JVM Debug，主机 `localhost`，端口 `5005`。
+
+在已打开本工程的 IDE 中，也可以直接 Debug Gradle 任务 `runIde`（不要用会暂停 Gradle 守护进程的 `org.gradle.debug`）。
+
+### 打包
+
+```bash
+./gradlew buildPlugin
+```
+
+zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.1.0.zip`。
+
+结构检查：
+
+```bash
+./gradlew verifyPluginStructure
+./gradlew verifyPlugin
+```
+
+`verifyPlugin` 会下载 Plugin Verifier，并按兼容范围检查插件。本插件只给本机安装，不需要签名，也不要执行 `publishPlugin`。
+
+## 在 Windows 的 GoLand 中安装
+
+1. 确认 GoLand 版本为 **2026.2.3**（build **262.10968.67**）。`until-build` 为 `262.*`，其他大版本装不上。
+2. 把 `build/distributions` 里的 zip 拷到 Windows（保持 zip，不要解压）。
+3. 打开 **Settings | Plugins**（设置 → 插件）。
+4. 点击插件页齿轮图标，选择 **Install Plugin from Disk...**（从磁盘安装插件）。
+5. 选中该 zip，确认安装。
+6. 按提示重启 GoLand。
+7. 打开任意项目，从右侧工具窗口或 **Tools | AI Change Reviewer** 使用 Start capture / Stop capture。
+
+未签名的本地插件在安装时可能出现确认提示，这是预期情况。
+
+## 路线图
+
+- **M0** 可运行的插件工程与测试入口：工具窗口、捕获会话状态、Start / Stop 动作。
+- **M1** 文件快照与变更检测：Document / VFS 监听、排除规则、防抖、去重。基线包含捕获开始前已经存在的未提交改动。
+- **M2** Diff 与按 hunk 审阅。
+- **M3** 编辑器 UI：新增为绿色、删除为红色；按 hunk 接受或拒绝；上一个 / 下一个；进度（如 2/5）；全部接受 / 全部拒绝；多文件摘要。使用平台自带的编辑器组件。
+- **M4** 接入 Codex CLI 的 `agent-turn-complete` 通知（Windows 本机与 WSL）。完成通知不是开始基线。
+- **M5** 冲突处理、自动化测试与稳定性。
