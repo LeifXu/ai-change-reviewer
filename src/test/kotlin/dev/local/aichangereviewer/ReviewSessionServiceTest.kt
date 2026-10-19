@@ -2,8 +2,10 @@ package dev.local.aichangereviewer
 
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.components.service
 import com.intellij.testFramework.PlatformTestUtil
@@ -75,20 +77,17 @@ class ReviewSessionServiceTest : BasePlatformTestCase() {
     fun testToolWindowPanelRefreshesWhenStateChanges() {
         val panel = ReviewToolWindowPanel(project)
         disposeOnTearDown(panel)
-        try {
-            assertTrue(panel.projectNameText.contains(project.name))
-            assertEquals("Idle", panel.captureStateText)
 
-            project.service<ReviewSessionService>().startCapture()
-            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-            assertEquals("Capturing", panel.captureStateText)
+        assertTrue(panel.projectNameText.contains(project.name))
+        assertEquals("Idle", panel.captureStateText)
 
-            project.service<ReviewSessionService>().stopCapture()
-            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-            assertEquals("Idle", panel.captureStateText)
-        } finally {
-            // disposeOnTearDown also disposes the panel; disposing twice is safe.
-        }
+        project.service<ReviewSessionService>().startCapture()
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertEquals("Capturing", panel.captureStateText)
+
+        project.service<ReviewSessionService>().stopCapture()
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertEquals("Idle", panel.captureStateText)
     }
 
     private fun requireAction(id: String): AnAction {
@@ -99,6 +98,13 @@ class ReviewSessionServiceTest : BasePlatformTestCase() {
 
     private fun eventFor(action: AnAction): AnActionEvent {
         val dataContext = SimpleDataContext.getProjectContext(project)
-        return AnActionEvent.createFromAnAction(action, null, ActionPlaces.MAIN_MENU, dataContext)
+        return AnActionEvent.createEvent(
+            action,
+            dataContext,
+            Presentation(),
+            ActionPlaces.MAIN_MENU,
+            ActionUiKind.NONE,
+            null,
+        )
     }
 }

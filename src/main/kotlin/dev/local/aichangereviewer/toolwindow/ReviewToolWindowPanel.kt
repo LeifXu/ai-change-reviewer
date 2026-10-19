@@ -7,7 +7,6 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Disposer
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
 import com.intellij.util.ui.JBUI
@@ -26,6 +25,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
 
     private val projectNameLabel = JBLabel()
     private val captureStateLabel = JBLabel()
+    private var disposed = false
 
     internal val projectNameText: String
         get() = projectNameLabel.text
@@ -54,6 +54,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     }
 
     override fun dispose() {
+        disposed = true
         log.debug("Disposed AI Change Reviewer tool window for '${project.name}'")
     }
 
@@ -74,7 +75,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             render(state)
         } else {
             application.invokeLater {
-                if (!Disposer.isDisposed(this)) {
+                if (!disposed) {
                     render(state)
                 }
             }
