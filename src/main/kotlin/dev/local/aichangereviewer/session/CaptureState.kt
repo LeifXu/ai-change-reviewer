@@ -1,9 +1,7 @@
 package dev.local.aichangereviewer.session
 
 /**
- * Session-level capture flag.
- *
- * M0 stores only this flag. File snapshots, listeners, and diffs arrive in later milestones.
+ * Whether a capture session is currently recording file changes.
  */
 enum class CaptureState {
     IDLE,

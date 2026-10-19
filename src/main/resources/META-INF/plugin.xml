@@ -5,15 +5,18 @@
     <vendor>Local</vendor>
     <description><![CDATA[
         <p>Personal, locally installed tool window for reviewing file changes made by external AI tools.</p>
-        <p>Milestone 0 provides a project-level capture session (Idle / Capturing) and native Start capture / Stop capture actions. It does not call any AI model and does not detect file changes yet.</p>
+        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, the tool window lists files created, modified, deleted, or renamed in the IDE or on disk. It does not call any AI model.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.2.1 — External shell writes show up while capturing, without Reload All from Disk. Content roots are watched for the session and refreshed asynchronously about once a second.</p>
+        <p>0.2.0 — File snapshots and change detection: lazy baselines, Document and VFS listeners, ignore rules, and a live changed-file list.</p>
         <p>0.1.0 — Runnable plugin shell: capture session state, tool window, and tests.</p>
     ]]></change-notes>
 
     <idea-version since-build="262" until-build="262.*"/>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.vcs</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="AI Change Reviewer"
@@ -26,11 +29,11 @@
         <action id="dev.local.aichangereviewer.actions.StartCapture"
                 class="dev.local.aichangereviewer.actions.StartCaptureAction"
                 text="Start capture"
-                description="Mark the review session as capturing"/>
+                description="Start a capture session and record file changes"/>
         <action id="dev.local.aichangereviewer.actions.StopCapture"
                 class="dev.local.aichangereviewer.actions.StopCaptureAction"
                 text="Stop capture"
-                description="Mark the review session as idle"/>
+                description="Stop capture and keep the recorded file changes"/>
 
         <group id="dev.local.aichangereviewer.actions.Toolbar"
                text="AI Change Reviewer"
