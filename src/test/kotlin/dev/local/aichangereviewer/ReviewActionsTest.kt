@@ -163,26 +163,58 @@ class ReviewActionsTest : BasePlatformTestCase() {
         editor.caretModel.moveToOffset(between)
         assertEquals(alpha.id, ReviewOperations.nearest(service.changes.single().hunks, between)!!.id)
 
-        val document = FileDocumentManager.getInstance().getDocument(file)!!
-        WriteCommandAction.runWriteCommandAction(project) {
-            document.replaceString(alpha.startOffset2, alpha.endOffset2, alpha.currentText + "X")
-        }
-        val afterManual = document.text
-        editor.caretModel.moveToOffset(alpha.startOffset2)
-
         val reject = require(ReviewActionIds.REJECT_CHANGE_AT_CARET)
         val event = event(reject, editor, file)
         reject.update(event)
         assertTrue(event.presentation.isEnabled)
         reject.actionPerformed(event)
 
-        assertEquals(afterManual, document.text)
+        val text = editor.document.text
+        assertTrue(text.contains("alpha"))
+        assertFalse(text.contains("ALPHA"))
+        assertTrue(text.contains("BETA"))
         val pending = service.changes.single { it.path == file.path }.hunks
-        assertEquals(2, pending.size)
-        assertEquals(0, service.progress.reviewed)
-        val again = ReviewOperations.rejectAtCaret(project, editor)
-        assertTrue(again is ReviewResult.Conflict)
-        assertEquals(0, again!!.applied)
+        assertEquals(1, pending.size)
+        assertTrue(pending.single().currentText.contains("BETA"))
+
+        val beta = pending.single()
+        editor.caretModel.moveToOffset(beta.startOffset2)
+        editor.document.setReadOnly(true)
+        try {
+            val blocked = event(reject, editor, file)
+            reject.update(blocked)
+            assertTrue(blocked.presentation.isEnabled)
+            val before = editor.document.text
+            reject.actionPerformed(blocked)
+            assertEquals(before, editor.document.text)
+            val result = ReviewOperations.rejectAtCaret(project, editor)
+            assertTrue(result is ReviewResult.Conflict)
+            assertEquals(0, result!!.applied)
+            assertTrue((result as ReviewResult.Conflict).message.contains("near.txt"))
+            assertEquals(before, editor.document.text)
+            assertEquals(1, service.changes.single { it.path == file.path }.hunks.size)
+        } finally {
+            editor.document.setReadOnly(false)
+        }
+    }
+
+    fun testSharedRejectPathReportsRegionConflict() {
+        val file = file("src/region.txt", "alpha\nkeep\nbeta\n")
+        val service = project.service<ReviewSessionService>()
+        service.startCapture()
+        edit(file, "ALPHA\nkeep\nBETA\n")
+        val alpha = service.changes.single { it.path == file.path }.hunks.single { it.currentText.contains("ALPHA") }
+        val document = FileDocumentManager.getInstance().getDocument(file)!!
+        WriteCommandAction.runWriteCommandAction(project) {
+            document.replaceString(alpha.startOffset2, alpha.endOffset2, alpha.currentText + "X")
+        }
+        val afterManual = document.text
+
+        val result = ReviewOperations.rejectHunk(project, file.path, alpha.id)
+
+        assertTrue(result is ReviewResult.Conflict)
+        assertEquals(0, result.applied)
+        assertTrue((result as ReviewResult.Conflict).message.contains("region.txt"))
         assertEquals(afterManual, document.text)
     }
 
