@@ -1,8 +1,5 @@
 package dev.local.aichangereviewer.toolwindow
 
-import com.intellij.diff.DiffContentFactory
-import com.intellij.diff.DiffManager
-import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
@@ -17,9 +14,10 @@ import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import dev.local.aichangereviewer.actions.ReviewActionIds
+import dev.local.aichangereviewer.editor.EditorReviewHost
+import dev.local.aichangereviewer.editor.ReviewDiff
 import dev.local.aichangereviewer.session.CaptureStateListener
 import dev.local.aichangereviewer.session.FileChange
-import dev.local.aichangereviewer.session.FileContent
 import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.session.ReviewHunk
 import dev.local.aichangereviewer.session.ReviewSessionService
@@ -28,17 +26,22 @@ import dev.local.aichangereviewer.session.SessionListener
 import dev.local.aichangereviewer.session.SessionSnapshot
 import dev.local.aichangereviewer.session.label
 import java.awt.BorderLayout
-import java.awt.FlowLayout
+import java.awt.GridLayout
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.ListSelectionModel
 
 /**
  * Native tool-window body: capture state, changed files, and the hunks of the selected file.
  *
  * Accept and reject run on the session model. Opening a hunk uses [OpenFileDescriptor].
- * The embedded editor highlighter is intentionally not part of this view.
+ * Editor markers live in [EditorReviewHost]. The action buttons are two fixed rows at the
+ * bottom of this panel. A wrapping row used to paint over the IDE status bar when the
+ * tool window was narrow.
  */
 class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWindowPanel>(BorderLayout()), Disposable {
 
@@ -60,6 +63,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val rejectSessionButton = JButton("Reject session")
     private val openButton = JButton("Open")
     private val diffButton = JButton("Show diff")
+    private val reviewActionPanel = JBPanel<JBPanel<*>>(
+        GridLayout(2, 4, JBUI.scale(4), JBUI.scale(4)),
+    )
     private var snapshot = emptySnapshot()
     private var selectedPath: String? = null
     private var selectedHunkId: String? = null
@@ -87,6 +93,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     internal val hunkRows: List<String>
         get() = List(hunkModel.size()) { index -> hunkModel.getElementAt(index) }
 
+    internal val reviewActions: JComponent
+        get() = reviewActionPanel
+
     init {
         border = JBUI.Borders.empty(12)
         preferredSize = JBUI.size(520, 480)
@@ -107,27 +116,23 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             add(changeCountLabel)
             add(progressLabel)
         }
-        val buttons = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
-            add(acceptButton)
-            add(rejectButton)
-            add(acceptFileButton)
-            add(rejectFileButton)
-            add(acceptSessionButton)
-            add(rejectSessionButton)
-            add(openButton)
-            add(diffButton)
-        }
+        reviewActionPanel.add(acceptButton)
+        reviewActionPanel.add(rejectButton)
+        reviewActionPanel.add(acceptFileButton)
+        reviewActionPanel.add(rejectFileButton)
+        reviewActionPanel.add(acceptSessionButton)
+        reviewActionPanel.add(rejectSessionButton)
+        reviewActionPanel.add(openButton)
+        reviewActionPanel.add(diffButton)
         val body = JBPanel<JBPanel<*>>(BorderLayout()).apply {
             add(details, BorderLayout.NORTH)
             add(JBScrollPane(changeList), BorderLayout.CENTER)
-            val hunks = JBPanel<JBPanel<*>>(BorderLayout()).apply {
-                add(JBScrollPane(hunkList), BorderLayout.CENTER)
-                add(buttons, BorderLayout.SOUTH)
-            }
-            add(hunks, BorderLayout.SOUTH)
+            add(JBScrollPane(hunkList), BorderLayout.SOUTH)
         }
         add(createToolbar(), BorderLayout.NORTH)
         add(body, BorderLayout.CENTER)
+        add(reviewActionPanel, BorderLayout.SOUTH)
+        project.service<EditorReviewHost>()
 
         changeList.addListSelectionListener { event ->
             if (rendering || event.valueIsAdjusting) {
@@ -154,6 +159,17 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         rejectSessionButton.addActionListener { service().rejectSession() }
         openButton.addActionListener { openSelectedHunk() }
         diffButton.addActionListener { showSelectedDiff() }
+        changeList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(event: MouseEvent) {
+                if (event.clickCount != 2 || event.button != MouseEvent.BUTTON1) {
+                    return
+                }
+                val index = changeList.locationToIndex(event.point)
+                if (index >= 0) {
+                    openListedChange(index)
+                }
+            }
+        })
 
         val bus = project.messageBus.connect(this)
         bus.subscribe(
@@ -211,20 +227,16 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
 
     private fun showSelectedDiff() {
         val change = selectedChange() ?: return
-        val factory = DiffContentFactory.getInstance()
-        val before = when (val baseline = change.baseline) {
-            is FileContent.Absent -> factory.createEmpty()
-            is FileContent.Text -> factory.create(project, baseline.text)
-        }
-        val after = when (val current = change.current) {
-            is FileContent.Absent -> factory.createEmpty()
-            is FileContent.Text -> factory.create(project, current.text)
-        }
-        val title = change.path.substringAfterLast('/')
-        DiffManager.getInstance().showDiff(
-            project,
-            SimpleDiffRequest(title, before, after, "Baseline", "Current"),
-        )
+        ReviewDiff.show(project, change)
+    }
+
+    internal fun openListedChange(index: Int) {
+        val change = snapshot.changes.getOrNull(index) ?: return
+        val hunk = change.hunks.minWithOrNull(
+            compareBy<ReviewHunk>({ it.startOffset2 }, { it.startOffset1 }, { it.id }),
+        ) ?: return
+        val file = SessionFiles.find(change.path) ?: return
+        OpenFileDescriptor(project, file, hunk.startLine2.coerceAtLeast(0), 0).navigate(true)
     }
 
     private fun selectedChange(): FileChange? {

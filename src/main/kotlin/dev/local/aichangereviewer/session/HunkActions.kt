@@ -19,7 +19,8 @@ import java.io.IOException
  *
  * Accept keeps the current file bytes and advances the baseline across that hunk, so the
  * region is no longer a change. Reject writes only that hunk's baseline text back through
- * the Document, inside one undoable command named [REJECT_COMMAND_NAME].
+ * the Document, inside one undoable command named [REJECT_COMMAND_NAME]. The command does
+ * not save, so the file stays modified until the user saves.
  *
  * A reject writes nothing unless the live text in the hunk range is still exactly the
  * text the hunk was computed from. Batch actions walk the hunks that were pending when
