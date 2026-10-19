@@ -5,9 +5,10 @@
     <vendor>Local</vendor>
     <description><![CDATA[
         <p>Personal, locally installed tool window for reviewing file changes made by external AI tools.</p>
-        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, the tool window lists files created, modified, deleted, or renamed in the IDE or on disk, and splits each file into hunks that can be accepted or rejected. It does not call any AI model.</p>
+        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors mark added and modified lines in green and show deleted baseline text in red inlays. Each pending hunk has Accept, Reject, and Show diff. Alt+Page Down and Alt+Page Up move between pending hunks across files. The tool window lists every changed file. It does not call any AI model.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.4.0 — Editor review. Added and modified lines are green. Deleted baseline text is a red, read-only inlay and is not inserted into the document. Each hunk has Accept, Reject, and Show diff, which use the same session actions as the tool window. Alt+Page Down and Alt+Page Up move between pending hunks, including into the next file, and the editor banner shows progress such as 2/5. Reject still changes only the Document, so the file stays modified until you save. The tool window lists every changed file; double-click opens the first pending hunk. Action buttons stay in two rows so they no longer cover the status bar.</p>
         <p>0.3.0 — Diff and per-hunk review. Each changed file is split into added, deleted, and modified hunks with stable ids. Accept keeps the current text. Reject reverts only that hunk, or stops when the region no longer matches. The tool window shows progress and the hunk list.</p>
         <p>0.2.1 — External shell writes show up while capturing, without Reload All from Disk. Content roots are watched for the session and refreshed asynchronously about once a second.</p>
         <p>0.2.0 — File snapshots and change detection: lazy baselines, Document and VFS listeners, ignore rules, and a live changed-file list.</p>
@@ -25,6 +26,8 @@
                     icon="AllIcons.Actions.Diff"
                     factoryClass="dev.local.aichangereviewer.toolwindow.ReviewToolWindowFactory"/>
         <notificationGroup id="AI Change Reviewer" displayType="BALLOON" isLogByDefault="true"/>
+        <editorNotificationProvider implementation="dev.local.aichangereviewer.editor.ReviewEditorBannerProvider"/>
+        <postStartupActivity implementation="dev.local.aichangereviewer.editor.EditorReviewStartup"/>
     </extensions>
 
     <actions>
@@ -36,6 +39,18 @@
                 class="dev.local.aichangereviewer.actions.StopCaptureAction"
                 text="Stop capture"
                 description="Stop capture and keep the recorded file changes"/>
+        <action id="dev.local.aichangereviewer.actions.NextChange"
+                class="dev.local.aichangereviewer.actions.NextChangeAction"
+                text="Next change"
+                description="Move to the next pending hunk. Shortcut: Alt+Page Down">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt PAGE_DOWN"/>
+        </action>
+        <action id="dev.local.aichangereviewer.actions.PreviousChange"
+                class="dev.local.aichangereviewer.actions.PreviousChangeAction"
+                text="Previous change"
+                description="Move to the previous pending hunk. Shortcut: Alt+Page Up">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt PAGE_UP"/>
+        </action>
 
         <group id="dev.local.aichangereviewer.actions.Toolbar"
                text="AI Change Reviewer"
@@ -50,6 +65,8 @@
                popup="true">
             <reference ref="dev.local.aichangereviewer.actions.StartCapture"/>
             <reference ref="dev.local.aichangereviewer.actions.StopCapture"/>
+            <reference ref="dev.local.aichangereviewer.actions.NextChange"/>
+            <reference ref="dev.local.aichangereviewer.actions.PreviousChange"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </group>
     </actions>

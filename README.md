@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前里程碑：**M2**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk，并在工具窗口里按 hunk 接受或拒绝。编辑器里的绿/红高亮、行内按钮和上一个/下一个属于 M3，这一版还没有。
+当前里程碑：**M3**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `2/5` 这样的位置。工具窗口列出全部变更文件。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -45,6 +45,11 @@
 - 进度是已审阅 / 总数
 - 拒绝新建文件的全部 hunk 会把内容清空，但不会删除文件
 - 拒绝已删除文件时，只有路径空着才恢复内容，否则报冲突
+- 编辑器里，新增和修改的当前行有绿色范围高亮，删除的基线文本是红色 block inlay，inlay 不改变 Document 文本
+- 接受或拒绝后，对应高亮和 inlay 消失；Stop capture 后编辑器标记清空
+- 关闭其中一个编辑器只释放该编辑器的标记，同一文件的另一个编辑器还在
+- 上一个 / 下一个按文件路径和偏移排序，能跨文件，进度文案是 `当前/pending 总数`
+- Reject 不保存。磁盘上仍是拒绝前的内容时，Document 变为未保存，编辑器条显示 `not saved`
 
 ### 启动沙箱 IDE
 
@@ -58,14 +63,29 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 
 - 右侧工具窗口 **AI Change Reviewer**（也可从 View | Tool Windows 打开）
 - 主菜单 **Tools | AI Change Reviewer**
-- 工具窗口顶部工具栏与 Tools 菜单是同一组已注册动作：Start capture、Stop capture
-- 窗口内显示当前项目名、**Idle** 或 **Capturing**、会话 id、变更文件数量，以及 **Reviewed: x/y**
-- 每个文件行带有 hunk 总数和仍 pending 的数量。选中文件后列出 hunk 的行号、类型和短预览，可以 Accept、Reject、Accept all、Reject all、Accept session、Reject session、Open、Show diff
-- Open 用 `OpenFileDescriptor` 跳到该 hunk 所在行。Show diff 用平台的 `DiffManager.showDiff`
+- 工具窗口顶部工具栏是 Start capture、Stop capture。Tools 菜单还有 Next change（Alt+Page Down）和 Previous change（Alt+Page Up）
+- 窗口内显示当前项目名、**Idle** 或 **Capturing**、会话 id、变更文件数量，以及 **Reviewed: x/y**（已审阅 / 总数，含已接受和已拒绝）
+- 每个文件行带有 hunk 总数和仍 pending 的数量。选中文件后列出 hunk 的行号、类型和短预览。双击文件行会打开该文件的第一个 pending hunk
+- 底部动作是两行四列：Accept、Reject、Accept all、Reject all，以及 Accept session、Reject session、Open、Show diff。窄窗口里第二行留在面板内部，不再画到状态栏上
+- Open 用 `OpenFileDescriptor` 跳到该 hunk 所在行。Show diff 用平台的 `DiffManager.showDiff`，和编辑器里的 Show diff 是同一条路径
 - Hunk 由公开 API `ComparisonManager.compareLines` 计算，策略是 `ComparisonPolicy.DEFAULT`，空白和换行差异都保留。id 是类型加上前后文本的 SHA-256 前 16 位，再加这段文本在文件里的出现序号。两边至少隔着一行没改的内容时，别处的编辑不会改变 id，已经接受或拒绝的状态还在。紧挨着的改动会合成一个 hunk。两段完全相同的文本共用签名，去掉前面一段后，后面那段的序号会变
-- Accept 不写文件。Reject 只通过 Document 上的 `WriteCommandAction` 回退那一段，命令名为 “Reject AI change”
+- Accept 不写文件。Reject 只通过 Document 上的 `WriteCommandAction` 回退那一段，命令名为 “Reject AI change”，并且不调用保存。文件会保持已修改，编辑器条在 Document 未保存时显示 `not saved`。这是 M2 的写回方式，M3 没有再加一条写盘路径
 - 新建文件的 hunk 全部拒绝后，文件内容被清空，文件本身仍留在磁盘上
 - 已删除文件只有在路径空闲时才会被恢复；路径上已经有文件则报冲突，不覆盖
+
+### 编辑器里的审阅
+
+捕获进行中，并且该文件还有 pending hunk 时：
+
+- 新增、修改的当前行用 `MarkupModel.addRangeHighlighter` 铺绿色背景，并在行号槽画一条绿色标记
+- 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方，红底、删除线。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
+- 每个 hunk 下方（删除则在红色文本和后文之间）有 Accept、Reject、Show diff。点击走 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变
+- 编辑器顶部通知条（`EditorNotificationProvider`）显示 pending 位置，例如 `2/5`，以及 Accept file、Reject file、Previous、Next。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
+- **Next change** 是 Alt+Page Down，**Previous change** 是 Alt+Page Up。Alt+Shift+Up / Down 已经是“上移 / 下移当前行”，所以没有占用。到最后一个再 Next 会回到第一个
+- 标记跟着会话重算更新。接受、拒绝，或该文件不再有 pending hunk 时清掉。Stop capture 后编辑器标记和通知条都去掉；工具窗口仍保留这次会话的列表
+- 编辑器关闭时卸下该编辑器的 highlighter 和 inlay。工程关闭时宿主 `Disposable` 一起释放
+
+Tools 菜单里还有 Next change 和 Previous change。工具窗口顶部工具栏仍只有 Start capture 和 Stop capture。
 
 Start capture 只登记会话并挂上监听，不会先读完整棵项目。某个文件第一次即将变化时，才把它当时的内容记为基线。捕获期间，插件用 `LocalFileSystem.addRootsToWatch` 监听各内容根，并大约每秒异步调用一次 `VfsUtil.markDirty` + `RefreshQueue.refresh`（只覆盖内容根，不在 EDT 上读文件内容）。窗口重新激活时也会刷一次。Stop capture 卸下监听、取消计时器并 `removeWatchedRoots`，工具窗口仍保留这次会话的文件列表。
 
@@ -105,7 +125,7 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 ./gradlew buildPlugin
 ```
 
-zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.3.0.zip`。
+zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.4.0.zip`。
 
 结构检查：
 
@@ -132,7 +152,7 @@ zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.3.0.zi
 
 - **M0** 可运行的插件工程与测试入口：工具窗口、捕获会话状态、Start / Stop 动作。
 - **M1** 文件快照与变更检测：Document / VFS 监听、排除规则、防抖、去重。基线包含捕获开始前已经存在的未提交改动。
-- **M2** Diff 与按 hunk 审阅：行级 hunk、稳定 id、接受 / 拒绝、冲突时不写文件、工具窗口进度。（当前）
-- **M3** 编辑器 UI：新增为绿色、删除为红色；行内接受或拒绝；上一个 / 下一个。使用平台自带的编辑器组件。
+- **M2** Diff 与按 hunk 审阅：行级 hunk、稳定 id、接受 / 拒绝、冲突时不写文件、工具窗口进度。
+- **M3** 编辑器 UI：新增为绿色、删除为红色 inlay；行内接受或拒绝；上一个 / 下一个（Alt+Page Up / Alt+Page Down）。（当前）
 - **M4** 接入 Codex CLI 的 `agent-turn-complete` 通知（Windows 本机与 WSL）。完成通知不是开始基线。
 - **M5** 冲突处理、自动化测试与稳定性。

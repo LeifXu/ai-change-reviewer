@@ -1,0 +1,503 @@
+package dev.local.aichangereviewer
+
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.PsiTestUtil
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.local.aichangereviewer.actions.ReviewActionIds
+import dev.local.aichangereviewer.editor.DeletedLinesRenderer
+import dev.local.aichangereviewer.editor.EditorReviewHost
+import dev.local.aichangereviewer.editor.EditorReviewKeys
+import dev.local.aichangereviewer.editor.HunkControl
+import dev.local.aichangereviewer.editor.PendingHunks
+import dev.local.aichangereviewer.editor.ReviewColors
+import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
+import dev.local.aichangereviewer.editor.ReviewNavigator
+import dev.local.aichangereviewer.session.ChangeFilter
+import dev.local.aichangereviewer.session.ChangeKind
+import dev.local.aichangereviewer.session.FileChange
+import dev.local.aichangereviewer.session.FileContent
+import dev.local.aichangereviewer.session.HunkKind
+import dev.local.aichangereviewer.session.ReviewHunk
+import dev.local.aichangereviewer.session.ReviewSessionService
+import dev.local.aichangereviewer.toolwindow.ReviewToolWindowPanel
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import java.io.File
+import javax.swing.KeyStroke
+import javax.swing.JLabel
+
+class EditorReviewTest : BasePlatformTestCase() {
+    private val createdEditors = ArrayList<Editor>()
+    private var localRoot: VirtualFile? = null
+    private var localIoRoot: File? = null
+
+    override fun setUp() {
+        super.setUp()
+        service().notificationDelayMillis = 0
+        service().externalRefreshIntervalMillis = 0
+        service().maxFileBytes = ChangeFilter.DEFAULT_MAX_FILE_BYTES
+        host()
+    }
+
+    override fun tearDown() {
+        try {
+            if (!project.isDisposed) {
+                service().stopCapture()
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                for (editor in createdEditors) {
+                    if (!editor.isDisposed) {
+                        EditorFactory.getInstance().releaseEditor(editor)
+                    }
+                }
+                createdEditors.clear()
+                val root = localRoot
+                if (root != null) {
+                    WriteAction.run<Throwable> {
+                        PsiTestUtil.removeContentEntry(module, root)
+                    }
+                }
+            }
+        } finally {
+            localIoRoot?.deleteRecursively()
+            localRoot = null
+            localIoRoot = null
+            super.tearDown()
+        }
+    }
+
+    fun testPendingOrderAndProgressText() {
+        val added = hunk("added", HunkKind.ADDED, 0, 4)
+        val later = hunk("later", HunkKind.MODIFIED, 8, 12)
+        val other = hunk("other", HunkKind.DELETED, 0, 0)
+        val ordered = PendingHunks.ordered(
+            listOf(
+                change("/proj/b.txt", other),
+                change("/proj/a.txt", later, added),
+            ),
+        )
+        assertEquals(listOf("added", "later", "other"), ordered.map { it.hunk.id })
+        assertEquals("2/5", PendingHunks.progressText(2, 5))
+        assertEquals("0/0", PendingHunks.progressText(0, 0))
+        assertEquals(1, PendingHunks.currentIndex(ordered, "/proj/a.txt", 0))
+        assertEquals(2, PendingHunks.currentIndex(ordered, "/proj/a.txt", 8))
+        assertEquals(3, PendingHunks.currentIndex(ordered, "/proj/b.txt", 0))
+        assertEquals("2/3", PendingHunks.progressText(PendingHunks.currentIndex(ordered, "/proj/a.txt", 9), ordered.size))
+    }
+
+    fun testHighlightersInlaysAndUnchangedDocument() {
+        val modified = file("src/green.txt", "alpha\nkeep\n")
+        val inserted = file("src/added.txt", "a\nc\n")
+        val removed = file("src/removed.txt", "a\nb\nc\n")
+        service().startCapture()
+        edit(modified, "ALPHA\nkeep\n")
+        edit(inserted, "a\nb\nc\n")
+        edit(removed, "a\nc\n")
+        dispatch()
+
+        val modifiedText = document(modified).text
+        val insertedText = document(inserted).text
+        val removedText = document(removed).text
+        val modifiedEditor = openEditor(modified)
+        val insertedEditor = openEditor(inserted)
+        val removedEditor = openEditor(removed)
+        dispatch()
+
+        assertEquals(modifiedText, document(modified).text)
+        assertEquals(insertedText, document(inserted).text)
+        assertEquals(removedText, document(removed).text)
+
+        val modifiedHunk = changeEnding("green.txt").hunks.single()
+        assertEquals(HunkKind.MODIFIED, modifiedHunk.kind)
+        val modifiedGreen = greens(modifiedEditor).single()
+        assertEquals(modifiedHunk.id, modifiedGreen.getUserData(EditorReviewKeys.HUNK_ID))
+        assertEquals(modifiedHunk.startOffset2, modifiedGreen.startOffset)
+        assertEquals(modifiedHunk.endOffset2, modifiedGreen.endOffset)
+        val greenAttributes = modifiedGreen.getTextAttributes(modifiedEditor.colorsScheme)
+        assertNotNull(greenAttributes)
+        assertEquals(ReviewColors.addedBackground.rgb, greenAttributes!!.backgroundColor.rgb)
+        val modifiedDeleted = deletedRenderers(modifiedEditor).single()
+        assertTrue(modifiedDeleted.sourceText.contains("alpha"))
+        assertFalse(document(modified).text.contains("alpha"))
+        assertEquals(1, controls(modifiedEditor).size)
+
+        val addedHunk = changeEnding("added.txt").hunks.single()
+        assertEquals(HunkKind.ADDED, addedHunk.kind)
+        assertEquals(addedHunk.startOffset2, greens(insertedEditor).single().startOffset)
+        assertEquals(addedHunk.endOffset2, greens(insertedEditor).single().endOffset)
+        assertTrue(deletedRenderers(insertedEditor).isEmpty())
+        assertEquals(1, controls(insertedEditor).size)
+
+        val removedHunk = changeEnding("removed.txt").hunks.single()
+        assertEquals(HunkKind.DELETED, removedHunk.kind)
+        assertTrue(greens(removedEditor).isEmpty())
+        assertEquals(removedHunk.baselineText, deletedRenderers(removedEditor).single().sourceText)
+        assertFalse(document(removed).text.contains("b"))
+        assertTrue(
+            removedEditor.markupModel.allHighlighters.any {
+                it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GUTTER &&
+                    it.getUserData(EditorReviewKeys.HUNK_ID) == removedHunk.id
+            },
+        )
+        val marks = host().decorations(modifiedEditor)
+        assertNotNull(marks)
+        assertEquals(modifiedHunk.id, marks!!.green.single().hunkId)
+        assertEquals(modifiedHunk.baselineText, marks.deleted.single().text)
+    }
+
+    fun testAcceptRejectAndStopClearDecorations() {
+        val file = file("src/two.txt", "alpha\nkeep\nbeta\n")
+        service().startCapture()
+        edit(file, "ALPHA\nkeep\nBETA\n")
+        dispatch()
+        val before = document(file).text
+        val editor = openEditor(file)
+        dispatch()
+        val hunks = changeEnding("two.txt").hunks
+        val alpha = hunks.single { it.currentText.contains("ALPHA") }
+        val beta = hunks.single { it.currentText.contains("BETA") }
+        assertEquals(2, greens(editor).size)
+
+        assertTrue(service().acceptHunk(file.path, alpha.id) is dev.local.aichangereviewer.session.ReviewResult.Applied)
+        dispatch()
+        assertEquals(before, document(file).text)
+        assertTrue(greens(editor).none { it.getUserData(EditorReviewKeys.HUNK_ID) == alpha.id })
+        assertEquals(beta.id, greens(editor).single().getUserData(EditorReviewKeys.HUNK_ID))
+        assertTrue(deletedRenderers(editor).none { it.sourceText.contains("alpha") })
+
+        val reject = controls(editor).single()
+        assertEquals(beta.id, reject.hunkId)
+        reject.perform(project, HunkControl.REJECT)
+        dispatch()
+        assertTrue(document(file).text.contains("ALPHA"))
+        assertTrue(document(file).text.contains("beta"))
+        assertFalse(document(file).text.contains("BETA"))
+        assertTrue(greens(editor).isEmpty())
+        assertTrue(editor.inlayModel.getBlockElementsInRange(0, document(file).textLength).isEmpty())
+
+        edit(file, "ALPHA\nkeep\nBETA\n")
+        dispatch()
+        assertFalse(greens(editor).isEmpty())
+        service().stopCapture()
+        dispatch()
+        assertTrue(greens(editor).isEmpty())
+        assertNull(host().decorations(editor))
+        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
+        dispatch()
+        val banner = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
+        assertNull(banner)
+    }
+
+    fun testReleaseDisposesOneEditorAndKeepsTheOther() {
+        val file = file("src/split.txt", "alpha\n")
+        service().startCapture()
+        edit(file, "ALPHA\n")
+        dispatch()
+        val first = openEditor(file)
+        val second = openEditor(file)
+        dispatch()
+        val firstMarks = host().decorations(first)
+        val secondMarks = host().decorations(second)
+        assertNotNull(firstMarks)
+        assertNotNull(secondMarks)
+        assertFalse(firstMarks!!.disposed)
+        assertEquals(1, firstMarks.green.size)
+
+        EditorFactory.getInstance().releaseEditor(first)
+        createdEditors.remove(first)
+        assertTrue(firstMarks.disposed)
+        assertNull(host().decorations(first))
+        assertFalse(secondMarks!!.disposed)
+        assertEquals(1, greens(second).size)
+    }
+
+    fun testNavigationCrossesFilesAndBannerShowsProgress() {
+        val first = file("src/nav-a.txt", "alpha\nkeep\nbeta\n")
+        val second = file("src/nav-b.txt", "z\n")
+        service().startCapture()
+        edit(first, "ALPHA\nkeep\nBETA\n")
+        edit(second, "z\nNEW\n")
+        dispatch()
+        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, first, 0), true)
+        dispatch()
+
+        assertEquals("1/3", ReviewNavigator.progressLabel(project))
+        val toSecondHunk = ReviewNavigator.next(project)
+        assertNotNull(toSecondHunk)
+        dispatch()
+        assertTrue(toSecondHunk!!.path.endsWith("/nav-a.txt"))
+        assertTrue(toSecondHunk.hunk.currentText.contains("BETA"))
+        assertEquals("2/3", ReviewNavigator.progressLabel(project))
+
+        val toOtherFile = ReviewNavigator.next(project)
+        assertNotNull(toOtherFile)
+        dispatch()
+        assertTrue(toOtherFile!!.path.endsWith("/nav-b.txt"))
+        assertEquals(HunkKind.ADDED, toOtherFile.hunk.kind)
+        val selected = FileEditorManager.getInstance(project).selectedEditor
+        assertNotNull(selected)
+        assertTrue(selected!!.file.path.endsWith("/nav-b.txt"))
+        assertEquals("3/3", ReviewNavigator.progressLabel(project))
+
+        val banner = ReviewEditorBannerProvider.banner(project, second, selected)
+        assertNotNull(banner)
+        val label = findProgress(banner!!)
+        assertNotNull(label)
+        assertTrue(label!!.text.startsWith("3/3"))
+        assertTrue(buttonTexts(banner).containsAll(listOf("Accept file", "Reject file", "Previous", "Next")))
+
+        val wrapped = ReviewNavigator.next(project)
+        assertNotNull(wrapped)
+        assertTrue(wrapped!!.path.endsWith("/nav-a.txt"))
+        assertEquals("1/3", ReviewNavigator.progressLabel(project))
+        val back = ReviewNavigator.previous(project)
+        assertNotNull(back)
+        assertTrue(back!!.path.endsWith("/nav-b.txt"))
+        assertEquals("3/3", ReviewNavigator.progressLabel(project))
+    }
+
+    fun testRejectLeavesTheDocumentUnsaved() {
+        val file = localFile("src/dirty.txt", "alpha\nkeep\nbeta\n")
+        service().startCapture()
+        WriteAction.run<Throwable> {
+            VfsUtil.saveText(file, "ALPHA\nkeep\nBETA\n")
+        }
+        dispatch()
+        val change = changeEnding("dirty.txt")
+        val alpha = change.hunks.single { it.currentText.contains("ALPHA") }
+        val document = document(file)
+        WriteAction.run<Throwable> {
+            FileDocumentManager.getInstance().saveDocument(document)
+        }
+        assertFalse(FileDocumentManager.getInstance().isDocumentUnsaved(document))
+        assertEquals("ALPHA\nkeep\nBETA\n", File(file.path).readText())
+
+        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
+        dispatch()
+        val before = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
+        assertNotNull(before)
+        assertFalse(findProgress(before!!)!!.text.contains("not saved"))
+
+        assertTrue(service().rejectHunk(file.path, alpha.id) is dev.local.aichangereviewer.session.ReviewResult.Applied)
+        dispatch()
+        assertTrue(document.text.contains("alpha"))
+        assertFalse(document.text.contains("ALPHA"))
+        assertTrue(document.text.contains("BETA"))
+        assertEquals("ALPHA\nkeep\nBETA\n", File(file.path).readText())
+        assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(document))
+        val after = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
+        assertNotNull(after)
+        assertTrue(findProgress(after!!)!!.text.contains("not saved"))
+    }
+
+    fun testControlHitTestingRejectsOnlyThatHunk() {
+        val file = file("src/hit.txt", "alpha\nkeep\nbeta\n")
+        service().startCapture()
+        edit(file, "ALPHA\nkeep\nBETA\n")
+        dispatch()
+        val editor = openEditor(file)
+        dispatch()
+        val alpha = changeEnding("hit.txt").hunks.single { it.currentText.contains("ALPHA") }
+        val renderer = controls(editor).single { it.hunkId == alpha.id }
+        val boxes = renderer.layout(editor)
+        assertEquals(HunkControl.ACCEPT, renderer.controlAt(editor, boxes[0].x + 1))
+        assertEquals(HunkControl.REJECT, renderer.controlAt(editor, boxes[1].x + 1))
+        assertEquals(HunkControl.DIFF, renderer.controlAt(editor, boxes[2].x + 1))
+        assertNull(renderer.controlAt(editor, -1))
+
+        val textBeforeHit = document(file).text
+        renderer.perform(project, HunkControl.REJECT)
+        assertFalse(textBeforeHit == document(file).text)
+        assertTrue(document(file).text.contains("alpha"))
+        assertFalse(document(file).text.contains("ALPHA"))
+        assertTrue(document(file).text.contains("BETA"))
+    }
+
+    fun testShortcutsAndToolWindowLayout() {
+        val next = ActionManager.getInstance().getAction(ReviewActionIds.NEXT_CHANGE)
+        val previous = ActionManager.getInstance().getAction(ReviewActionIds.PREVIOUS_CHANGE)
+        assertNotNull(next)
+        assertNotNull(previous)
+        assertTrue(hasAltPage(next.shortcutSet.shortcuts, KeyEvent.VK_PAGE_DOWN))
+        assertTrue(hasAltPage(previous.shortcutSet.shortcuts, KeyEvent.VK_PAGE_UP))
+
+        val file = file("src/click.txt", "keep\nalpha\n")
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
+        service().startCapture()
+        edit(file, "keep\nALPHA\n")
+        dispatch()
+
+        val actions = panel.reviewActions
+        val buttonHeight = (actions.getComponent(0) as javax.swing.JComponent).preferredSize.height
+        assertTrue(actions.preferredSize.height >= buttonHeight * 2)
+        actions.setSize(200, actions.preferredSize.height)
+        actions.doLayout()
+        for (index in 0 until actions.componentCount) {
+            val child = actions.getComponent(index)
+            assertTrue(child.y + child.height <= actions.height + 1)
+            assertTrue(child.x + child.width <= actions.width + 1)
+        }
+        assertTrue(actions.components.any { it.y > 0 })
+
+        panel.openListedChange(0)
+        dispatch()
+        val editor = FileEditorManager.getInstance(project).selectedEditor
+        assertNotNull(editor)
+        assertTrue(editor!!.file.path.endsWith("/click.txt"))
+        val textEditor = editor as com.intellij.openapi.fileEditor.TextEditor
+        assertEquals(1, textEditor.editor.caretModel.logicalPosition.line)
+    }
+
+    private fun hasAltPage(shortcuts: Array<com.intellij.openapi.actionSystem.Shortcut>, keyCode: Int): Boolean {
+        val expected = KeyStroke.getKeyStroke(keyCode, InputEvent.ALT_DOWN_MASK)
+        return shortcuts.any { shortcut ->
+            shortcut is KeyboardShortcut && shortcut.firstKeyStroke == expected
+        }
+    }
+
+    private fun service(): ReviewSessionService = project.service()
+
+    private fun host(): EditorReviewHost = project.service()
+
+    private fun dispatch() {
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+    }
+
+    private fun file(path: String, text: String): VirtualFile {
+        return myFixture.addFileToProject(path, text).virtualFile
+    }
+
+    private fun document(file: VirtualFile) = FileDocumentManager.getInstance().getDocument(file)!!
+
+    private fun edit(file: VirtualFile, text: String) {
+        val document = document(file)
+        WriteCommandAction.runWriteCommandAction(project) {
+            document.setText(text)
+        }
+    }
+
+    private fun openEditor(file: VirtualFile): Editor {
+        val editor = EditorFactory.getInstance().createEditor(document(file), project, file, false)
+        createdEditors.add(editor)
+        return editor
+    }
+
+    private fun changeEnding(suffix: String) = service().changes.single { it.path.endsWith("/$suffix") }
+
+    private fun greens(editor: Editor) = editor.markupModel.allHighlighters.filter {
+        it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GREEN
+    }
+
+    private fun controls(editor: Editor) = editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+        .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
+        .map { it.renderer as dev.local.aichangereviewer.editor.ReviewControlsRenderer }
+
+    private fun deletedRenderers(editor: Editor): List<DeletedLinesRenderer> {
+        return editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+            .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.DELETED }
+            .map { it.renderer as DeletedLinesRenderer }
+    }
+
+    private fun selectedFileEditor(file: VirtualFile) = FileEditorManager.getInstance(project).getSelectedEditor(file)!!
+
+    private fun findProgress(root: java.awt.Component): JLabel? {
+        if (root is JLabel && root.name == ReviewEditorBannerProvider.PROGRESS_NAME) {
+            return root
+        }
+        if (root is java.awt.Container) {
+            for (child in root.components) {
+                val found = findProgress(child)
+                if (found != null) {
+                    return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun buttonTexts(root: java.awt.Component): List<String> {
+        val texts = ArrayList<String>()
+        if (root is javax.swing.AbstractButton) {
+            texts.add(root.text)
+        }
+        if (root is java.awt.Container) {
+            for (child in root.components) {
+                texts.addAll(buttonTexts(child))
+            }
+        }
+        return texts
+    }
+
+    private fun ensureLocalRoot(): VirtualFile {
+        localRoot?.let { return it }
+        val io = File(System.getProperty("java.io.tmpdir"), "acr-m3-${System.nanoTime()}")
+        io.mkdirs()
+        localIoRoot = io
+        val root = WriteAction.compute<VirtualFile, Throwable> {
+            val found = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(io)
+            assertNotNull(found)
+            PsiTestUtil.addContentRoot(module, found!!)
+            found
+        }
+        localRoot = root
+        return root
+    }
+
+    private fun localFile(relative: String, text: String): VirtualFile {
+        val ioRoot = localIoRoot ?: run {
+            ensureLocalRoot()
+            localIoRoot!!
+        }
+        val io = File(ioRoot, relative)
+        io.parentFile.mkdirs()
+        io.writeText(text)
+        return WriteAction.compute<VirtualFile, Throwable> {
+            val found = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(io)
+            assertNotNull(found)
+            found!!
+        }
+    }
+
+    private fun hunk(id: String, kind: HunkKind, start: Int, end: Int): ReviewHunk {
+        return ReviewHunk(
+            id = id,
+            kind = kind,
+            startLine1 = 0,
+            endLine1 = 1,
+            startLine2 = 0,
+            endLine2 = 1,
+            startOffset1 = start,
+            endOffset1 = end,
+            startOffset2 = start,
+            endOffset2 = end,
+            baselineText = id,
+            currentText = if (kind == HunkKind.DELETED) "" else id,
+        )
+    }
+
+    private fun change(path: String, vararg hunks: ReviewHunk): FileChange {
+        return FileChange(
+            path = path,
+            originalPath = path,
+            baseline = FileContent.Text("baseline"),
+            current = FileContent.Text("current"),
+            kind = ChangeKind.MODIFIED,
+            firstChangedAt = 0,
+            lastChangedAt = 0,
+            hunks = hunks.toList(),
+        )
+    }
+}
