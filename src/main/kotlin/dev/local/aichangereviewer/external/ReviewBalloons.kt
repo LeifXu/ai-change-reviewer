@@ -214,7 +214,7 @@ class ReviewBalloons(private val project: Project) : Disposable {
 
         fun noBaselineText(source: String): String {
             val who = sourceLabel(source)
-            return "Can't review this $who turn precisely because capture wasn't running."
+            return "$who: can't review precisely, capture wasn't running."
         }
 
         fun sourceLabel(source: String): String {

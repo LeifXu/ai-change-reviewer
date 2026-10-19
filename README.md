@@ -197,7 +197,7 @@ zip 位于 `build/distributions/`，当前文件名是 `ai-change-reviewer-0.5.0
 完成通知不是开始。
 
 - 该项目已经在捕获：把这一轮记到会话上（时间、来源、`session_id`、`turn_id`、摘要、自上一轮以来 `lastChangedAt` 更新过的文件、这些文件上仍 pending 的 hunk 数）。工具窗口多一行 `Turns: N`。气球文案类似 `Codex turn finished: 3 files, 7 changes to review`。动作是 **Review**（打开工具窗口并打开第一个 pending hunk）和 **Dismiss**。
-- 没有在捕获：不编造基线，不调用 Start capture。气球文案是 `Can't review this Codex turn precisely because capture wasn't running.` 动作是 **Start capture** 和 **Dismiss**。Start capture 只开始之后的捕获，不会把已经写完的文件补成可精确审阅的变更。
+- 没有在捕获：不编造基线，不调用 Start capture。气球文案是 `Codex: can't review precisely, capture wasn't running.` 动作是 **Start capture** 和 **Dismiss**。Start capture 只开始之后的捕获，不会把已经写完的文件补成可精确审阅的变更。
 - **没有** “Review against Git HEAD”。那会是第二条基线和另一套 diff，这一版明确不做。
 
 ### 其它通知
