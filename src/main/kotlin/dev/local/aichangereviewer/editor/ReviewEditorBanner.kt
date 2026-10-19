@@ -65,10 +65,10 @@ internal class ReviewBannerPanel(
     init {
         text(caption(progress, unsaved))
         myTextLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
-        action("Accept file", filePending) { project.service<ReviewSessionService>().acceptFile(path) }
-        action("Reject file", filePending) { project.service<ReviewSessionService>().rejectFile(path) }
-        action("Previous", true) { ReviewNavigator.previous(project) }
-        action("Next", true) { ReviewNavigator.next(project) }
+        action("Accept file", filePending) { ReviewOperations.acceptFile(project, path) }
+        action("Reject file", filePending) { ReviewOperations.rejectFile(project, path) }
+        action("Previous", true) { ReviewOperations.previous(project) }
+        action("Next", true) { ReviewOperations.next(project) }
     }
 
     private fun action(label: String, enabled: Boolean, run: () -> Unit) {

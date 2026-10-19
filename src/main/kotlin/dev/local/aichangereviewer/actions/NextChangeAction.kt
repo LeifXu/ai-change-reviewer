@@ -6,7 +6,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
-import dev.local.aichangereviewer.editor.ReviewNavigator
+import dev.local.aichangereviewer.editor.ReviewOperations
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.ReviewSessionService
 
@@ -22,6 +22,6 @@ class NextChangeAction : AnAction(), DumbAware {
 
     override fun actionPerformed(event: AnActionEvent) {
         val project = event.getData(CommonDataKeys.PROJECT) ?: return
-        ReviewNavigator.next(project)
+        ReviewOperations.next(project)
     }
 }

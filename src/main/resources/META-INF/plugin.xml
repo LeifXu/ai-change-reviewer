@@ -5,10 +5,10 @@
     <vendor>Local</vendor>
     <description><![CDATA[
         <p>Personal, locally installed tool window for reviewing file changes made by external AI tools.</p>
-        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors mark added and modified lines in green and show deleted baseline text in red inlays. Each pending hunk has Accept, Reject, and Show diff. Alt+Page Down and Alt+Page Up move between pending hunks across files. The tool window lists every changed file. It does not call any AI model.</p>
+        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors mark added and modified lines in green and show deleted baseline text in red inlays. Each pending hunk has Accept, Reject, and Show diff. Alt+Page Down and Alt+Page Up move between pending hunks across files. Alt+Shift+Y accepts the change at the caret and Alt+Shift+N rejects it. Every review operation is an action under AI Change Reviewer and can be bound in Settings | Keymap. The tool window lists every changed file. It does not call any AI model.</p>
     ]]></description>
     <change-notes><![CDATA[
-        <p>0.4.0 — Editor review. Added and modified lines are green. Deleted baseline text is a red, read-only inlay and is not inserted into the document. Each hunk has Accept, Reject, and Show diff, which use the same session actions as the tool window. Alt+Page Down and Alt+Page Up move between pending hunks, including into the next file, and the editor banner shows progress such as Review 2/5. Reject still changes only the Document, so the file stays modified until you save. The tool window lists every changed file; double-click opens the first pending hunk. Action buttons stay in two rows so they no longer cover the status bar.</p>
+        <p>0.4.0 — Editor review. Added and modified lines are green. Deleted baseline text is a red, read-only inlay and is not inserted into the document. Each hunk has Accept, Reject, and Show diff, which use the same session actions as the tool window. Alt+Page Down and Alt+Page Up move between pending hunks, including into the next file, and the editor banner shows progress such as Review 2/5. Accept change at caret is Alt+Shift+Y and Reject change at caret is Alt+Shift+N. Every other review operation is registered with no default shortcut and can be bound under AI Change Reviewer in Settings | Keymap. Reject still changes only the Document, so the file stays modified until you save. The tool window lists every changed file; double-click opens the first pending hunk. Action buttons stay in two rows so they no longer cover the status bar.</p>
         <p>0.3.0 — Diff and per-hunk review. Each changed file is split into added, deleted, and modified hunks with stable ids. Accept keeps the current text. Reject reverts only that hunk, or stops when the region no longer matches. The tool window shows progress and the hunk list.</p>
         <p>0.2.1 — External shell writes show up while capturing, without Reload All from Disk. Content roots are watched for the session and refreshed asynchronously about once a second.</p>
         <p>0.2.0 — File snapshots and change detection: lazy baselines, Document and VFS listeners, ignore rules, and a live changed-file list.</p>
@@ -34,23 +34,59 @@
         <action id="dev.local.aichangereviewer.actions.StartCapture"
                 class="dev.local.aichangereviewer.actions.StartCaptureAction"
                 text="Start capture"
-                description="Start a capture session and record file changes"/>
+                description="AI Change Reviewer: start a capture session and record file changes"/>
         <action id="dev.local.aichangereviewer.actions.StopCapture"
                 class="dev.local.aichangereviewer.actions.StopCaptureAction"
                 text="Stop capture"
-                description="Stop capture and keep the recorded file changes"/>
+                description="AI Change Reviewer: stop capture and keep the recorded file changes"/>
         <action id="dev.local.aichangereviewer.actions.NextChange"
                 class="dev.local.aichangereviewer.actions.NextChangeAction"
                 text="Next change"
-                description="Move to the next pending hunk. Shortcut: Alt+Page Down">
+                description="AI Change Reviewer: move to the next pending hunk. Shortcut: Alt+Page Down">
             <keyboard-shortcut keymap="$default" first-keystroke="alt PAGE_DOWN"/>
         </action>
         <action id="dev.local.aichangereviewer.actions.PreviousChange"
                 class="dev.local.aichangereviewer.actions.PreviousChangeAction"
                 text="Previous change"
-                description="Move to the previous pending hunk. Shortcut: Alt+Page Up">
+                description="AI Change Reviewer: move to the previous pending hunk. Shortcut: Alt+Page Up">
             <keyboard-shortcut keymap="$default" first-keystroke="alt PAGE_UP"/>
         </action>
+        <action id="dev.local.aichangereviewer.actions.AcceptChangeAtCaret"
+                class="dev.local.aichangereviewer.actions.AcceptChangeAtCaretAction"
+                text="Accept change at caret"
+                description="AI Change Reviewer: accept the pending hunk at the caret, or the nearest pending hunk in this editor. Shortcut: Alt+Shift+Y">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift Y"/>
+        </action>
+        <action id="dev.local.aichangereviewer.actions.RejectChangeAtCaret"
+                class="dev.local.aichangereviewer.actions.RejectChangeAtCaretAction"
+                text="Reject change at caret"
+                description="AI Change Reviewer: reject the pending hunk at the caret, or the nearest pending hunk in this editor. Shortcut: Alt+Shift+N">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift N"/>
+        </action>
+        <action id="dev.local.aichangereviewer.actions.ShowDiffAtCaret"
+                class="dev.local.aichangereviewer.actions.ShowDiffAtCaretAction"
+                text="Show diff for change at caret"
+                description="AI Change Reviewer: show the baseline and current diff for the file of the hunk at the caret"/>
+        <action id="dev.local.aichangereviewer.actions.AcceptFile"
+                class="dev.local.aichangereviewer.actions.AcceptFileAction"
+                text="Accept file"
+                description="AI Change Reviewer: accept every pending hunk in the current file"/>
+        <action id="dev.local.aichangereviewer.actions.RejectFile"
+                class="dev.local.aichangereviewer.actions.RejectFileAction"
+                text="Reject file"
+                description="AI Change Reviewer: reject every pending hunk in the current file"/>
+        <action id="dev.local.aichangereviewer.actions.AcceptSession"
+                class="dev.local.aichangereviewer.actions.AcceptSessionAction"
+                text="Accept all in session"
+                description="AI Change Reviewer: accept every pending hunk in the capture session"/>
+        <action id="dev.local.aichangereviewer.actions.RejectSession"
+                class="dev.local.aichangereviewer.actions.RejectSessionAction"
+                text="Reject all in session"
+                description="AI Change Reviewer: reject every pending hunk in the capture session"/>
+        <action id="dev.local.aichangereviewer.actions.OpenReviewToolWindow"
+                class="dev.local.aichangereviewer.actions.OpenReviewToolWindowAction"
+                text="Open review tool window"
+                description="AI Change Reviewer: open the AI Change Reviewer tool window"/>
 
         <group id="dev.local.aichangereviewer.actions.Toolbar"
                text="AI Change Reviewer"
@@ -61,12 +97,24 @@
 
         <group id="dev.local.aichangereviewer.actions.ToolsMenu"
                text="AI Change Reviewer"
-               description="Capture session controls"
+               description="AI Change Reviewer operations"
                popup="true">
             <reference ref="dev.local.aichangereviewer.actions.StartCapture"/>
             <reference ref="dev.local.aichangereviewer.actions.StopCapture"/>
-            <reference ref="dev.local.aichangereviewer.actions.NextChange"/>
+            <separator/>
+            <reference ref="dev.local.aichangereviewer.actions.AcceptChangeAtCaret"/>
+            <reference ref="dev.local.aichangereviewer.actions.RejectChangeAtCaret"/>
+            <reference ref="dev.local.aichangereviewer.actions.ShowDiffAtCaret"/>
+            <separator/>
+            <reference ref="dev.local.aichangereviewer.actions.AcceptFile"/>
+            <reference ref="dev.local.aichangereviewer.actions.RejectFile"/>
+            <reference ref="dev.local.aichangereviewer.actions.AcceptSession"/>
+            <reference ref="dev.local.aichangereviewer.actions.RejectSession"/>
+            <separator/>
             <reference ref="dev.local.aichangereviewer.actions.PreviousChange"/>
+            <reference ref="dev.local.aichangereviewer.actions.NextChange"/>
+            <separator/>
+            <reference ref="dev.local.aichangereviewer.actions.OpenReviewToolWindow"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </group>
     </actions>

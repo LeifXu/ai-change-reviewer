@@ -1,13 +1,11 @@
 package dev.local.aichangereviewer.editor
 
-import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorCustomElementRenderer
 import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.colors.EditorFontType
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.project.Project
-import dev.local.aichangereviewer.session.ReviewSessionService
 import java.awt.FontMetrics
 import java.awt.Graphics
 import java.awt.Graphics2D
@@ -95,8 +93,10 @@ internal data class ControlBox(
 /**
  * Accept / Reject / Show diff painted beside a hunk.
  *
- * Clicks call [ReviewSessionService], so the M2 conflict checks and notifications
- * stay on that path. The renderer does not edit the document.
+ * Clicks call [ReviewOperations], the same path as the keymap actions.
+ * That path calls [dev.local.aichangereviewer.session.ReviewSessionService], so the
+ * M2 conflict checks and notifications stay in one place. The renderer does not
+ * edit the document.
  */
 internal class ReviewControlsRenderer(
     val path: String,
@@ -119,14 +119,10 @@ internal class ReviewControlsRenderer(
     }
 
     fun perform(project: Project, control: HunkControl) {
-        val service = project.service<ReviewSessionService>()
         when (control) {
-            HunkControl.ACCEPT -> service.acceptHunk(path, hunkId)
-            HunkControl.REJECT -> service.rejectHunk(path, hunkId)
-            HunkControl.DIFF -> {
-                val change = service.changes.firstOrNull { it.path == path } ?: return
-                ReviewDiff.show(project, change)
-            }
+            HunkControl.ACCEPT -> ReviewOperations.acceptHunk(project, path, hunkId)
+            HunkControl.REJECT -> ReviewOperations.rejectHunk(project, path, hunkId)
+            HunkControl.DIFF -> ReviewOperations.showDiff(project, path)
         }
     }
 
