@@ -23,6 +23,7 @@ import dev.local.aichangereviewer.editor.EditorReviewKeys
 import dev.local.aichangereviewer.editor.HunkControl
 import dev.local.aichangereviewer.editor.PendingHunks
 import dev.local.aichangereviewer.editor.ReviewColors
+import dev.local.aichangereviewer.editor.ReviewBannerPanel
 import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
 import dev.local.aichangereviewer.editor.ReviewNavigator
 import dev.local.aichangereviewer.session.ChangeFilter
@@ -124,7 +125,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         val modifiedGreen = greens(modifiedEditor).single()
         assertEquals(modifiedHunk.id, modifiedGreen.getUserData(EditorReviewKeys.HUNK_ID))
         assertEquals(modifiedHunk.startOffset2, modifiedGreen.startOffset)
-        assertEquals(modifiedHunk.endOffset2, modifiedGreen.endOffset)
+        assertEquals(document(modified).getLineEndOffset(modifiedHunk.endLine2 - 1), modifiedGreen.endOffset)
         val greenAttributes = modifiedGreen.getTextAttributes(modifiedEditor.colorsScheme)
         assertNotNull(greenAttributes)
         assertEquals(ReviewColors.addedBackground.rgb, greenAttributes!!.backgroundColor.rgb)
@@ -136,7 +137,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         val addedHunk = changeEnding("added.txt").hunks.single()
         assertEquals(HunkKind.ADDED, addedHunk.kind)
         assertEquals(addedHunk.startOffset2, greens(insertedEditor).single().startOffset)
-        assertEquals(addedHunk.endOffset2, greens(insertedEditor).single().endOffset)
+        assertEquals(document(inserted).getLineEndOffset(addedHunk.endLine2 - 1), greens(insertedEditor).single().endOffset)
         assertTrue(deletedRenderers(insertedEditor).isEmpty())
         assertEquals(1, controls(insertedEditor).size)
 
@@ -255,7 +256,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(banner)
         val label = findProgress(banner!!)
         assertNotNull(label)
-        assertTrue(label!!.text.startsWith("3/3"))
+        assertTrue(label!!.text.startsWith("Review 3/3"))
         assertTrue(buttonTexts(banner).containsAll(listOf("Accept file", "Reject file", "Previous", "Next")))
 
         val wrapped = ReviewNavigator.next(project)
@@ -266,6 +267,93 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(back)
         assertTrue(back!!.path.endsWith("/nav-b.txt"))
         assertEquals("3/3", ReviewNavigator.progressLabel(project))
+    }
+
+    fun testHighlightedLinesDoNotIncludeTheFollowingLine() {
+        val modified = file("src/lines-modify.txt", "alpha\nkeep\n")
+        val inserted = file("src/lines-add.txt", "a\nc\n")
+        val eof = file("src/lines-eof.txt", "head")
+        val removed = file("src/lines-del.txt", "a\nb\nc\n")
+        val adjacent = file("src/lines-adjacent.txt", "one\ntwo\nkeep\n")
+        service().startCapture()
+        edit(modified, "ALPHA\nkeep\n")
+        edit(inserted, "a\nb\nc\n")
+        edit(eof, "head\nadded")
+        edit(removed, "a\nc\n")
+        edit(adjacent, "ONE\nTWO\nkeep\n")
+        dispatch()
+
+        val modifiedEditor = openEditor(modified)
+        val insertedEditor = openEditor(inserted)
+        val eofEditor = openEditor(eof)
+        val removedEditor = openEditor(removed)
+        val adjacentEditor = openEditor(adjacent)
+        dispatch()
+
+        val modifiedDoc = document(modified)
+        assertEquals(setOf(0), coveredLines(modifiedEditor))
+        assertEquals("ALPHA", modifiedDoc.text.substring(modifiedDoc.getLineStartOffset(0), modifiedDoc.getLineEndOffset(0)))
+        assertEquals("keep", modifiedDoc.text.substring(modifiedDoc.getLineStartOffset(1), modifiedDoc.getLineEndOffset(1)))
+        val modifiedHunk = changeEnding("lines-modify.txt").hunks.single()
+        assertEquals(modifiedDoc.getLineEndOffset(0), greens(modifiedEditor).single().endOffset)
+        assertEquals(modifiedDoc.getLineStartOffset(1), controlOffsets(modifiedEditor).single())
+        assertEquals(modifiedHunk.endLine2, 1)
+
+        val insertedDoc = document(inserted)
+        assertEquals(setOf(1), coveredLines(insertedEditor))
+        assertEquals("b", insertedDoc.text.substring(insertedDoc.getLineStartOffset(1), insertedDoc.getLineEndOffset(1)))
+        assertEquals(insertedDoc.getLineStartOffset(2), controlOffsets(insertedEditor).single())
+
+        val eofDoc = document(eof)
+        assertFalse(eofDoc.text.endsWith("\n"))
+        val eofHunks = changeEnding("lines-eof.txt").hunks
+        val addedLine = eofDoc.lineCount - 1
+        assertEquals("added", eofDoc.text.substring(eofDoc.getLineStartOffset(addedLine), eofDoc.getLineEndOffset(addedLine)))
+        assertEquals(setOf(addedLine), coveredLines(eofEditor))
+        assertEquals(1, eofHunks.size)
+        assertEquals(addedLine, eofHunks.single().startLine2)
+        assertEquals(eofDoc.textLength, controlOffsets(eofEditor).single())
+        assertEquals(eofDoc.getLineEndOffset(addedLine), greens(eofEditor).single().endOffset)
+
+        assertTrue(coveredLines(removedEditor).isEmpty())
+        assertEquals(1, controlOffsets(removedEditor).size)
+
+        val adjacentDoc = document(adjacent)
+        assertEquals(setOf(0, 1), coveredLines(adjacentEditor))
+        assertFalse(coveredLines(adjacentEditor).contains(2))
+        assertEquals("keep", adjacentDoc.text.substring(adjacentDoc.getLineStartOffset(2), adjacentDoc.getLineEndOffset(2)))
+        val adjacentEnds = greens(adjacentEditor).map { it.endOffset }.toSet()
+        assertFalse(adjacentEnds.contains(adjacentDoc.getLineStartOffset(2)))
+        val adjacentControls = controlOffsets(adjacentEditor)
+        assertTrue(adjacentControls.all { it <= adjacentDoc.getLineStartOffset(2) })
+        assertTrue(adjacentControls.any { it == adjacentDoc.getLineStartOffset(2) || it == adjacentDoc.textLength })
+    }
+
+    fun testBannerProgressTextIsFullyVisible() {
+        val file = file("src/banner.txt", "alpha\n")
+        service().startCapture()
+        edit(file, "ALPHA\n")
+        dispatch()
+        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
+        dispatch()
+        val banner = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
+        assertNotNull(banner)
+        val label = findProgress(banner!!)
+        assertNotNull(label)
+        assertEquals(ReviewBannerPanel.caption("1/1", unsaved = true), label!!.text)
+        assertTrue(label.text.startsWith("Review 1/1"))
+        assertTrue(label.text.contains("not saved"))
+
+        val width = maxOf(banner.preferredSize.width, label.preferredSize.width + 48)
+        val height = maxOf(banner.preferredSize.height, label.preferredSize.height + banner.insets.top + banner.insets.bottom)
+        banner.setSize(width, height)
+        layoutTree(banner)
+        val origin = originIn(label, banner)
+        assertTrue(origin.x >= banner.insets.left)
+        assertTrue(origin.y >= 0)
+        assertTrue(label.width >= label.preferredSize.width)
+        assertTrue(origin.x + label.width <= banner.width)
+        assertTrue(origin.y + label.height <= banner.height)
     }
 
     fun testRejectLeavesTheDocumentUnsaved() {
@@ -433,12 +521,56 @@ class EditorReviewTest : BasePlatformTestCase() {
         if (root is javax.swing.AbstractButton) {
             texts.add(root.text)
         }
+        if (root is com.intellij.ui.HyperlinkLabel) {
+            texts.add(root.text)
+        }
         if (root is java.awt.Container) {
             for (child in root.components) {
                 texts.addAll(buttonTexts(child))
             }
         }
         return texts
+    }
+
+    private fun coveredLines(editor: Editor): Set<Int> {
+        val document = editor.document
+        return greens(editor).flatMap { highlighter ->
+            val startLine = document.getLineNumber(highlighter.startOffset.coerceAtMost(document.textLength))
+            val end = highlighter.endOffset
+            val endLine = when {
+                end <= highlighter.startOffset -> startLine
+                end >= document.textLength -> document.lineCount - 1
+                else -> document.getLineNumber(end)
+            }
+            (startLine..endLine).toList()
+        }.toSet()
+    }
+
+    private fun controlOffsets(editor: Editor): List<Int> {
+        return editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+            .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
+            .map { it.offset }
+    }
+
+    private fun layoutTree(component: java.awt.Component) {
+        if (component is java.awt.Container) {
+            component.doLayout()
+            for (child in component.components) {
+                layoutTree(child)
+            }
+        }
+    }
+
+    private fun originIn(component: java.awt.Component, root: java.awt.Component): java.awt.Point {
+        var x = 0
+        var y = 0
+        var current: java.awt.Component? = component
+        while (current != null && current !== root) {
+            x += current.x
+            y += current.y
+            current = current.parent
+        }
+        return java.awt.Point(x, y)
     }
 
     private fun ensureLocalRoot(): VirtualFile {

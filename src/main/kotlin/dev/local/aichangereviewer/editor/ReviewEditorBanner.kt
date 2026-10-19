@@ -6,24 +6,22 @@ import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.EditorNotificationPanel
 import com.intellij.ui.EditorNotificationProvider
-import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBPanel
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.ReviewSessionService
-import java.awt.BorderLayout
-import java.awt.FlowLayout
 import java.util.function.Function
-import javax.swing.JButton
 import javax.swing.JComponent
-import javax.swing.JPanel
 
 /**
  * Editor banner with pending-hunk progress and file-level review actions.
  *
- * Progress is the caret's position among pending hunks (`2/5`), not the
+ * Progress is the caret's position among pending hunks (`Review 2/5`), not the
  * tool window's reviewed/total ledger. Reject still edits only the Document;
  * when that document is unsaved the banner says so.
+ *
+ * The text goes through [EditorNotificationPanel.text] so the platform's
+ * notification insets keep the whole caption on screen.
  */
 class ReviewEditorBannerProvider : EditorNotificationProvider {
     override fun collectNotificationData(
@@ -63,28 +61,25 @@ internal class ReviewBannerPanel(
     progress: String,
     unsaved: Boolean,
     filePending: Boolean,
-) : JBPanel<ReviewBannerPanel>(BorderLayout()) {
-    private val progressLabel = JBLabel(label(progress, unsaved))
-
+) : EditorNotificationPanel(Status.Info) {
     init {
-        progressLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
-        val actions = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0))
-        actions.add(button("Accept file", filePending) { project.service<ReviewSessionService>().acceptFile(path) })
-        actions.add(button("Reject file", filePending) { project.service<ReviewSessionService>().rejectFile(path) })
-        actions.add(button("Previous", true) { ReviewNavigator.previous(project) })
-        actions.add(button("Next", true) { ReviewNavigator.next(project) })
-        add(progressLabel, BorderLayout.WEST)
-        add(actions, BorderLayout.CENTER)
+        text(caption(progress, unsaved))
+        myTextLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
+        action("Accept file", filePending) { project.service<ReviewSessionService>().acceptFile(path) }
+        action("Reject file", filePending) { project.service<ReviewSessionService>().rejectFile(path) }
+        action("Previous", true) { ReviewNavigator.previous(project) }
+        action("Next", true) { ReviewNavigator.next(project) }
     }
 
-    private fun label(progress: String, unsaved: Boolean): String {
-        return if (unsaved) "$progress · not saved" else progress
+    private fun action(label: String, enabled: Boolean, run: () -> Unit) {
+        val link = createActionLabel(label, run)
+        link.isEnabled = enabled
     }
 
-    private fun button(text: String, enabled: Boolean, action: () -> Unit): JButton {
-        return JButton(text).apply {
-            isEnabled = enabled
-            addActionListener { action() }
+    companion object {
+        fun caption(progress: String, unsaved: Boolean): String {
+            val shown = "Review $progress"
+            return if (unsaved) "$shown · not saved" else shown
         }
     }
 }

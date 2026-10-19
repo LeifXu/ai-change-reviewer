@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前里程碑：**M3**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `2/5` 这样的位置。工具窗口列出全部变更文件。
+当前里程碑：**M3**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。工具窗口列出全部变更文件。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -48,7 +48,7 @@
 - 编辑器里，新增和修改的当前行有绿色范围高亮，删除的基线文本是红色 block inlay，inlay 不改变 Document 文本
 - 接受或拒绝后，对应高亮和 inlay 消失；Stop capture 后编辑器标记清空
 - 关闭其中一个编辑器只释放该编辑器的标记，同一文件的另一个编辑器还在
-- 上一个 / 下一个按文件路径和偏移排序，能跨文件，进度文案是 `当前/pending 总数`
+- 上一个 / 下一个按文件路径和偏移排序，能跨文件，进度文案是 `Review 当前/pending 总数`
 - Reject 不保存。磁盘上仍是拒绝前的内容时，Document 变为未保存，编辑器条显示 `not saved`
 
 ### 启动沙箱 IDE
@@ -80,7 +80,7 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 - 新增、修改的当前行用 `MarkupModel.addRangeHighlighter` 铺绿色背景，并在行号槽画一条绿色标记
 - 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方，红底、删除线。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
 - 每个 hunk 下方（删除则在红色文本和后文之间）有 Accept、Reject、Show diff。点击走 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变
-- 编辑器顶部通知条（`EditorNotificationProvider`）显示 pending 位置，例如 `2/5`，以及 Accept file、Reject file、Previous、Next。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
+- 编辑器顶部通知条（`EditorNotificationPanel`）显示 pending 位置，例如 `Review 2/5`，未保存时是 `Review 2/5 · not saved`，以及 Accept file、Reject file、Previous、Next。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
 - **Next change** 是 Alt+Page Down，**Previous change** 是 Alt+Page Up。Alt+Shift+Up / Down 已经是“上移 / 下移当前行”，所以没有占用。到最后一个再 Next 会回到第一个
 - 标记跟着会话重算更新。接受、拒绝，或该文件不再有 pending hunk 时清掉。Stop capture 后编辑器标记和通知条都去掉；工具窗口仍保留这次会话的列表
 - 编辑器关闭时卸下该编辑器的 highlighter 和 inlay。工程关闭时宿主 `Disposable` 一起释放

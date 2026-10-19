@@ -53,7 +53,7 @@ internal class EditorDecorations(
             if (!fits(document.textLength, document.charsSequence, hunk)) {
                 continue
             }
-            if (hunk.kind != HunkKind.DELETED && hunk.startOffset2 < hunk.endOffset2) {
+            if (hunk.kind != HunkKind.DELETED && hunk.endLine2 > hunk.startLine2) {
                 addGreen(hunk)
             }
             if (hunk.kind == HunkKind.DELETED) {
@@ -86,11 +86,15 @@ internal class EditorDecorations(
     }
 
     private fun addGreen(hunk: ReviewHunk) {
+        val range = changedLineOffsets(hunk) ?: return
         val attributes = TextAttributes()
         attributes.backgroundColor = ReviewColors.addedBackground
+        // LINES_IN_RANGE paints every line the interval touches, including a line
+        // whose start offset is the exclusive end. endOffset2 sits on the next
+        // line, so the highlight has to stop at the last changed line's content.
         val highlighter = editor.markupModel.addRangeHighlighter(
-            hunk.startOffset2,
-            hunk.endOffset2,
+            range.first,
+            range.second,
             HighlighterLayer.ADDITIONAL_SYNTAX,
             attributes,
             HighlighterTargetArea.LINES_IN_RANGE,
@@ -136,8 +140,7 @@ internal class EditorDecorations(
     }
 
     private fun addControls(path: String, hunk: ReviewHunk) {
-        val raw = if (hunk.kind == HunkKind.DELETED) hunk.startOffset2 else hunk.endOffset2
-        val offset = raw.coerceIn(0, editor.document.textLength)
+        val offset = controlOffset(hunk)
         val renderer = ReviewControlsRenderer(path = path, hunkId = hunk.id)
         val inlay = editor.inlayModel.addBlockElement(
             offset,
@@ -150,6 +153,49 @@ internal class EditorDecorations(
         inlay.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.CONTROLS)
         inlays.add(inlay)
         controlMarks.add(ControlMark(hunk.id, offset, renderer))
+    }
+
+    /**
+     * Inclusive content of the hunk's current lines: start line through endLine-1.
+     *
+     * The end is [com.intellij.openapi.editor.Document.getLineEndOffset], which
+     * does not include the line separator and therefore does not land on the
+     * following line. A pure deletion has an empty current range and returns null.
+     */
+    private fun changedLineOffsets(hunk: ReviewHunk): Pair<Int, Int>? {
+        val document = editor.document
+        if (hunk.endLine2 <= hunk.startLine2 || document.lineCount == 0) {
+            return null
+        }
+        val startLine = hunk.startLine2.coerceIn(0, document.lineCount - 1)
+        val lastLine = (hunk.endLine2 - 1).coerceIn(startLine, document.lineCount - 1)
+        val start = document.getLineStartOffset(startLine)
+        val end = document.getLineEndOffset(lastLine)
+        if (end < start) {
+            return null
+        }
+        return start to end
+    }
+
+    /**
+     * Block inlay offset just after the last changed line.
+     *
+     * Shown above the following line when one exists, or at the document end
+     * when the hunk reaches EOF (including a last line with no trailing newline).
+     * A deletion has no current lines, so the anchor stays where the text was removed.
+     */
+    private fun controlOffset(hunk: ReviewHunk): Int {
+        val document = editor.document
+        val length = document.textLength
+        if (hunk.kind == HunkKind.DELETED || hunk.endLine2 <= hunk.startLine2) {
+            return hunk.startOffset2.coerceIn(0, length)
+        }
+        val after = hunk.endLine2
+        return if (after in 0 until document.lineCount) {
+            document.getLineStartOffset(after)
+        } else {
+            length
+        }
     }
 
     private fun lineOf(offset: Int): Int? {
