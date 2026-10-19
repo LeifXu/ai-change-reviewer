@@ -1,57 +1,234 @@
 package dev.local.aichangereviewer.session
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.messages.Topic
+import java.util.UUID
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Project-level capture session.
  *
- * M0 toggles [CaptureState] and publishes [TOPIC]. It does not read files or install
- * Document/VFS listeners. M1 should attach those listeners here; the baseline must include
- * pre-existing uncommitted changes, and a later completion notice must not reset that baseline.
+ * Start capture records the session and attaches listeners. It does not read the
+ * project. Each file's baseline is filled in later, on the first change, from the
+ * content that was already there — uncommitted VCS edits and unsaved Document text
+ * included — so those pre-existing edits are not reported as session changes.
+ * Stop capture detaches the listeners and keeps the records for a later diff.
  */
 @Service(Service.Level.PROJECT)
-class ReviewSessionService(private val project: Project) {
+class ReviewSessionService(private val project: Project) : Disposable {
 
     private val log = logger<ReviewSessionService>()
     private val stateRef = AtomicReference(CaptureState.IDLE)
     private val lock = Any()
+    private val epoch = AtomicInteger()
+    private val publishGeneration = AtomicInteger()
+    private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
+    private val model = ChangeModel(lock) { stateRef.get() == CaptureState.CAPTURING }
+    private val filter = ChangeFilter(project) { maxFileBytes }
+
+    @Volatile
+    private var activeEpoch: Int = 0
+
+    @Volatile
+    private var watcher: CaptureWatcher? = null
+
+    @Volatile
+    private var pendingPublish: ScheduledFuture<*>? = null
+
+    private var session: CaptureSession? = null
+
+    /**
+     * Upper bound, in bytes, for files this session will snapshot.
+     * Adjusted from tests; it is not written to IDE settings.
+     */
+    @Volatile
+    var maxFileBytes: Long = ChangeFilter.DEFAULT_MAX_FILE_BYTES
+
+    /**
+     * How long to wait before telling listeners that the changed-file set moved.
+     * Zero publishes immediately. The file records themselves update at once.
+     */
+    @Volatile
+    var notificationDelayMillis: Long = DEFAULT_NOTIFICATION_DELAY_MILLIS
 
     val state: CaptureState
         get() = stateRef.get()
 
+    val sessionId: String?
+        get() = synchronized(lock) { session?.id }
+
+    val listening: Boolean
+        get() = watcher != null
+
+    val changes: List<FileChange>
+        get() = model.copyChanges()
+
     fun startCapture() {
-        setState(CaptureState.CAPTURING)
+        val staleWatcher = synchronized(lock) {
+            if (stateRef.get() == CaptureState.CAPTURING) {
+                log.info("Capture state for '${project.name}' is already ${CaptureState.CAPTURING}")
+                return
+            }
+            val previousWatcher = watcher
+            watcher = null
+            previousWatcher
+        }
+        staleWatcher?.shutdown()
+
+        val epochForWatcher = synchronized(lock) {
+            if (stateRef.get() == CaptureState.CAPTURING) {
+                log.info("Capture state for '${project.name}' is already ${CaptureState.CAPTURING}")
+                return
+            }
+            cancelPublishLocked()
+            filter.clearCache()
+            model.clear()
+            val nextEpoch = epoch.incrementAndGet()
+            activeEpoch = nextEpoch
+            session = CaptureSession(
+                id = UUID.randomUUID().toString(),
+                projectName = project.name,
+                startedAt = System.currentTimeMillis(),
+            )
+            stateRef.set(CaptureState.CAPTURING)
+            nextEpoch
+        }
+        val created = CaptureWatcher(
+            project = project,
+            filter = filter,
+            model = model,
+            maxBytes = { maxFileBytes },
+            epoch = epochForWatcher,
+            currentEpoch = { activeEpoch },
+            onActivity = { schedulePublish() },
+        )
+        val installed = synchronized(lock) {
+            if (stateRef.get() != CaptureState.CAPTURING || activeEpoch != epochForWatcher) {
+                false
+            } else {
+                watcher = created
+                true
+            }
+        }
+        if (!installed) {
+            created.shutdown()
+            return
+        }
+        log.info("Capture state for '${project.name}' changed from ${CaptureState.IDLE} to ${CaptureState.CAPTURING}")
+        log.info("Started capture session ${sessionId.orEmpty()} for '${project.name}'")
+        project.messageBus.syncPublisher(TOPIC).stateChanged(CaptureState.CAPTURING)
+        schedulePublish()
     }
 
     fun stopCapture() {
-        setState(CaptureState.IDLE)
-    }
-
-    private fun setState(target: CaptureState) {
         val previous = synchronized(lock) {
             val current = stateRef.get()
-            if (current == target) {
+            if (current == CaptureState.IDLE) {
                 return@synchronized null
             }
-            stateRef.set(target)
-            current
+            activeEpoch = epoch.incrementAndGet()
+            val previousWatcher = watcher
+            watcher = null
+            cancelPublishLocked()
+            session = session?.copy(stoppedAt = System.currentTimeMillis())
+            stateRef.set(CaptureState.IDLE)
+            previousWatcher
         }
         if (previous == null) {
-            log.info("Capture state for '${project.name}' is already $target")
+            log.info("Capture state for '${project.name}' is already ${CaptureState.IDLE}")
             return
         }
-        log.info("Capture state for '${project.name}' changed from $previous to $target")
-        project.messageBus.syncPublisher(TOPIC).stateChanged(target)
+        previous.shutdown()
+        val count = changes.size
+        log.info("Capture state for '${project.name}' changed from ${CaptureState.CAPTURING} to ${CaptureState.IDLE}")
+        log.info("Stopped capture session ${sessionId.orEmpty()} for '${project.name}' with $count file(s)")
+        project.messageBus.syncPublisher(TOPIC).stateChanged(CaptureState.IDLE)
+        publishSnapshot()
+    }
+
+    fun snapshot(): SessionSnapshot {
+        return synchronized(lock) {
+            SessionSnapshot(
+                state = stateRef.get(),
+                sessionId = session?.id,
+                projectName = project.name,
+                startedAt = session?.startedAt,
+                changes = model.copyChanges(),
+            )
+        }
+    }
+
+    fun flushPendingNotifications() {
+        synchronized(lock) {
+            cancelPublishLocked()
+        }
+        publishSnapshot()
+    }
+
+    override fun dispose() {
+        val previous = synchronized(lock) {
+            activeEpoch = epoch.incrementAndGet()
+            val previousWatcher = watcher
+            watcher = null
+            cancelPublishLocked()
+            stateRef.set(CaptureState.IDLE)
+            previousWatcher
+        }
+        previous?.shutdown()
+    }
+
+    private fun schedulePublish() {
+        if (project.isDisposed) {
+            return
+        }
+        val delay = notificationDelayMillis
+        if (delay <= 0L) {
+            publishSnapshot()
+            return
+        }
+        val generation = publishGeneration.incrementAndGet()
+        val future = scheduler.schedule({
+            if (publishGeneration.get() == generation) {
+                publishSnapshot()
+            }
+        }, delay, TimeUnit.MILLISECONDS)
+        synchronized(lock) {
+            pendingPublish?.cancel(false)
+            pendingPublish = future
+        }
+    }
+
+    private fun publishSnapshot() {
+        if (project.isDisposed) {
+            return
+        }
+        project.messageBus.syncPublisher(SESSION_TOPIC).sessionChanged(snapshot())
+    }
+
+    private fun cancelPublishLocked() {
+        pendingPublish?.cancel(false)
+        pendingPublish = null
+        publishGeneration.incrementAndGet()
     }
 
     companion object {
+        const val DEFAULT_NOTIFICATION_DELAY_MILLIS: Long = 150L
+
         val TOPIC: Topic<CaptureStateListener> = Topic.create(
             "AI Change Reviewer capture state",
             CaptureStateListener::class.java,
+        )
+
+        val SESSION_TOPIC: Topic<SessionListener> = Topic.create(
+            "AI Change Reviewer session",
+            SessionListener::class.java,
         )
     }
 }
