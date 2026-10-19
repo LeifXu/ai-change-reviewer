@@ -117,7 +117,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         get() = reviewActionPanel
 
     init {
-        border = JBUI.Borders.empty(12)
+        border = JBUI.Borders.empty(8, 10, 8, 10)
         preferredSize = JBUI.size(520, 480)
 
         changeList.visibleRowCount = 6
@@ -137,6 +137,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             add(captureDot)
             add(captureStateLabel)
         }
+        val metrics = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(12), 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+            add(changeCountLabel)
+            add(progressLabel)
+        }
         val details = JBPanel<JBPanel<*>>().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             alignmentX = LEFT_ALIGNMENT
@@ -145,14 +151,20 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             add(statusRow)
             add(projectNameLabel)
             add(sessionLabel)
-            add(Box.createVerticalStrut(JBUI.scale(8)))
-            add(sectionLabel("Progress"))
-            add(changeCountLabel)
-            add(progressLabel)
-            add(progressBar)
             add(Box.createVerticalStrut(JBUI.scale(6)))
+            add(sectionLabel("Progress"))
+            add(metrics)
+            add(Box.createVerticalStrut(JBUI.scale(4)))
+            add(progressBar)
+            add(Box.createVerticalStrut(JBUI.scale(4)))
             add(turnsLabel)
         }
+        listOf(projectNameLabel, sessionLabel, changeCountLabel, progressLabel, turnsLabel).forEach {
+            it.alignmentX = LEFT_ALIGNMENT
+        }
+        sessionLabel.foreground = ReviewColors.mutedText
+        projectNameLabel.foreground = ReviewColors.mutedText
+        turnsLabel.foreground = ReviewColors.mutedText
         reviewActionPanel.add(acceptButton)
         reviewActionPanel.add(rejectButton)
         reviewActionPanel.add(acceptFileButton)
@@ -451,7 +463,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         if (state == CaptureState.IDLE) {
             empty.appendLine("Nothing to review yet", SimpleTextAttributes.REGULAR_ATTRIBUTES, null)
             empty.appendLine(
-                "Start a capture, then review what an agent edits.",
+                "Capture a session, then review the edits.",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
                 null,
             )

@@ -16,6 +16,7 @@ import dev.local.aichangereviewer.session.ReviewSessionService
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -80,6 +81,8 @@ internal class ReviewBannerPanel(
     init {
         text(caption(progress, unsaved))
         myTextLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
+        myTextLabel.foreground = ReviewColors.captionText
+        installCaptionLayout()
         myLinksPanel.add(PillLink("Accept file", PillTone.PRIMARY, filePending) {
             ReviewOperations.acceptFile(project, path)
         })
@@ -88,9 +91,11 @@ internal class ReviewBannerPanel(
         })
         val navigation = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
         navigation.isOpaque = false
+        navigation.border = JBUI.Borders.emptyLeft(10)
         navigation.add(PillLink("Previous", PillTone.SEGMENT_FIRST, true) { ReviewOperations.previous(project) })
         navigation.add(PillLink("Next", PillTone.SEGMENT_LAST, true) { ReviewOperations.next(project) })
         myLinksPanel.add(navigation)
+        (myLinksPanel.layout as? FlowLayout)?.hgap = JBUI.scale(8)
         barTimer.isRepeats = true
         applyChrome()
     }
@@ -113,6 +118,33 @@ internal class ReviewBannerPanel(
         super.removeNotify()
     }
 
+    override fun getPreferredSize(): Dimension {
+        val labelComponent = myTextLabel
+        val linksComponent = myLinksPanel
+        if (labelComponent == null || linksComponent == null) {
+            return super.getPreferredSize()
+        }
+        val label = labelComponent.preferredSize
+        val links = linksComponent.preferredSize
+        val gap = JBUI.scale(8)
+        val width = insets.left + insets.right + label.width + gap + links.width
+        val height = insets.top + insets.bottom + label.height + JBUI.scale(6) + links.height
+        return Dimension(width, height)
+    }
+
+    override fun doLayout() {
+        super.doLayout()
+        val label = myTextLabel ?: return
+        val holder = label.parent ?: return
+        if (holder == this) {
+            return
+        }
+        val contentWidth = (width - insets.left - insets.right).coerceAtLeast(1)
+        val contentHeight = (height - insets.top - insets.bottom).coerceAtLeast(1)
+        holder.setBounds(insets.left, insets.top, contentWidth, contentHeight)
+        holder.doLayout()
+    }
+
     override fun getBackground(): java.awt.Color {
         return UIUtil.getPanelBackground()
     }
@@ -127,10 +159,10 @@ internal class ReviewBannerPanel(
             canvas.fillRoundRect(inset, inset + JBUI.scale(1), width - inset * 2, height - inset * 2, arc, arc)
             canvas.color = ReviewColors.barFill
             canvas.fillRoundRect(inset, inset, width - inset * 2, height - inset * 2 - JBUI.scale(1), arc, arc)
-            val trackY = height - JBUI.scale(7)
+            val trackHeight = JBUI.scale(3)
+            val trackY = height - inset - trackHeight - JBUI.scale(3)
             val trackX = JBUI.scale(16)
             val trackWidth = (width - trackX * 2).coerceAtLeast(1)
-            val trackHeight = JBUI.scale(3)
             canvas.color = ReviewColors.barTrack
             canvas.fillRoundRect(trackX, trackY, trackWidth, trackHeight, trackHeight, trackHeight)
             val filled = (trackWidth * shownFraction.coerceIn(0f, 1f)).toInt()
@@ -152,8 +184,10 @@ internal class ReviewBannerPanel(
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             val diameter = JBUI.scale(7)
-            val x = (myTextLabel.x - diameter - JBUI.scale(4)).coerceAtLeast(JBUI.scale(8))
-            val y = myTextLabel.y + (myTextLabel.height - diameter) / 2
+            val anchorX = (myTextLabel.parent?.takeIf { it != this }?.x ?: 0) + myTextLabel.x
+            val anchorY = (myTextLabel.parent?.takeIf { it != this }?.y ?: 0) + myTextLabel.y
+            val x = (anchorX - diameter - JBUI.scale(4)).coerceAtLeast(JBUI.scale(6))
+            val y = anchorY + (myTextLabel.height - diameter) / 2
             canvas.color = ReviewColors.unsavedDot
             canvas.fillOval(x, y, diameter, diameter)
         } finally {
@@ -161,9 +195,54 @@ internal class ReviewBannerPanel(
         }
     }
 
+    private fun installCaptionLayout() {
+        val holder = myTextLabel.parent as? JComponent ?: return
+        val caption = myTextLabel
+        holder.layout = object : java.awt.LayoutManager {
+            override fun addLayoutComponent(name: String?, comp: java.awt.Component?) = Unit
+
+            override fun removeLayoutComponent(comp: java.awt.Component?) = Unit
+
+            override fun preferredLayoutSize(parent: java.awt.Container): Dimension = caption.preferredSize
+
+            override fun minimumLayoutSize(parent: java.awt.Container): Dimension = Dimension(0, 0)
+
+            override fun layoutContainer(parent: java.awt.Container) {
+                val links = myLinksPanel
+                val captionSize = caption.preferredSize
+                val linksSize = links?.preferredSize ?: Dimension(0, 0)
+                val gap = JBUI.scale(8)
+                var icon = 0
+                for (child in parent.components) {
+                    if (child == caption || child == links || !child.isVisible) {
+                        continue
+                    }
+                    val size = child.preferredSize
+                    child.setBounds(icon, 0, size.width, captionSize.height)
+                    icon += size.width + JBUI.scale(4)
+                }
+                val sideBySide = icon + captionSize.width + gap + linksSize.width <= parent.width
+                if (sideBySide) {
+                    val row = parent.height.coerceAtLeast(captionSize.height)
+                    caption.setBounds(icon, 0, captionSize.width, row)
+                    links?.setBounds(parent.width - linksSize.width, 0, linksSize.width, row)
+                } else {
+                    val captionWidth = (parent.width - icon).coerceAtLeast(captionSize.width)
+                    caption.setBounds(icon, 0, captionWidth, captionSize.height)
+                    links?.setBounds(
+                        0,
+                        captionSize.height + JBUI.scale(4),
+                        minOf(linksSize.width, parent.width),
+                        linksSize.height,
+                    )
+                }
+            }
+        }
+    }
+
     private fun applyChrome() {
         isOpaque = false
-        border = JBUI.Borders.empty(10, 18, 14, 16)
+        border = JBUI.Borders.empty(8, 16, 12, 14)
     }
 
     private fun stepBar() {
@@ -209,7 +288,7 @@ internal class PillLink(
         isEnabled = enabled
         isOpaque = false
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        font = UIUtil.getLabelFont()
+        font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
         addHyperlinkListener {
             if (isEnabled) {
                 run()
@@ -234,8 +313,8 @@ internal class PillLink(
 
     override fun getPreferredSize(): Dimension {
         val base = super.getPreferredSize()
-        val extra = if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) JBUI.scale(12) else JBUI.scale(18)
-        return Dimension(base.width + extra, maxOf(base.height + JBUI.scale(6), JBUI.scale(26)))
+        val extra = if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) JBUI.scale(12) else JBUI.scale(16)
+        return Dimension(base.width + extra, maxOf(base.height + JBUI.scale(8), JBUI.scale(28)))
     }
 
     override fun removeNotify() {
@@ -247,25 +326,44 @@ internal class PillLink(
         val canvas = graphics.create() as Graphics2D
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val arc = height
+            canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            val y = JBUI.scale(2)
+            val pillHeight = (height - JBUI.scale(4)).coerceAtLeast(1)
+            val arc = pillHeight
             val fill = when (tone) {
                 PillTone.PRIMARY -> Motion.mix(ReviewColors.acceptFill, ReviewColors.acceptFillHover, hover)
                 PillTone.NEUTRAL -> Motion.mix(ReviewColors.rejectFill, ReviewColors.rejectFillHover, hover)
-                PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> Motion.mix(ReviewColors.ghostFill, ReviewColors.ghostFillHover, hover)
+                PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> Motion.mix(ReviewColors.segmentFill, ReviewColors.segmentFillHover, hover)
             }
             canvas.color = fill
-            canvas.fillRoundRect(0, JBUI.scale(2), width - 1, height - JBUI.scale(4), arc, arc)
+            when (tone) {
+                PillTone.SEGMENT_FIRST -> canvas.fillRoundRect(0, y, width + arc, pillHeight, arc, arc)
+                PillTone.SEGMENT_LAST -> canvas.fillRoundRect(-arc, y, width + arc, pillHeight, arc, arc)
+                else -> canvas.fillRoundRect(0, y, width - 1, pillHeight, arc, arc)
+            }
             canvas.color = ReviewColors.pillBorder
-            canvas.drawRoundRect(0, JBUI.scale(2), width - 2, height - JBUI.scale(5), arc, arc)
+            when (tone) {
+                PillTone.SEGMENT_FIRST -> {
+                    canvas.drawRoundRect(0, y, width + arc, pillHeight - 1, arc, arc)
+                    canvas.drawLine(width - 1, y + JBUI.scale(4), width - 1, y + pillHeight - JBUI.scale(4))
+                }
+                PillTone.SEGMENT_LAST -> canvas.drawRoundRect(-arc, y, width + arc - 1, pillHeight - 1, arc, arc)
+                else -> canvas.drawRoundRect(0, y, width - 2, pillHeight - 1, arc, arc)
+            }
+            canvas.font = font
+            canvas.color = when (tone) {
+                PillTone.PRIMARY -> ReviewColors.acceptText
+                PillTone.NEUTRAL -> Motion.mix(ReviewColors.rejectText, ReviewColors.rejectTextHover, hover)
+                PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> ReviewColors.ghostText
+            }
+            val metrics = canvas.fontMetrics
+            val label = text.orEmpty()
+            val textX = (width - metrics.stringWidth(label)) / 2
+            val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
+            canvas.drawString(label, textX, textY)
         } finally {
             canvas.dispose()
         }
-        foreground = when (tone) {
-            PillTone.PRIMARY -> ReviewColors.acceptText
-            PillTone.NEUTRAL -> Motion.mix(ReviewColors.rejectText, ReviewColors.rejectTextHover, hover)
-            PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> ReviewColors.ghostText
-        }
-        super.paintComponent(graphics)
     }
 
     private fun stepHover() {
