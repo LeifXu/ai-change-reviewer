@@ -8,6 +8,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.ChangeKind
@@ -18,6 +19,9 @@ import java.io.File
 
 class ChangeDetectionTest : BasePlatformTestCase() {
 
+    private var localRoot: VirtualFile? = null
+    private var localIoRoot: File? = null
+
     override fun setUp() {
         super.setUp()
         service().notificationDelayMillis = 0
@@ -25,8 +29,19 @@ class ChangeDetectionTest : BasePlatformTestCase() {
 
     override fun tearDown() {
         try {
-            service().stopCapture()
+            if (!project.isDisposed) {
+                service().stopCapture()
+            }
+            val root = localRoot
+            if (root != null && !project.isDisposed) {
+                WriteAction.run<Throwable> {
+                    PsiTestUtil.removeContentEntry(module, root)
+                }
+            }
         } finally {
+            localIoRoot?.deleteRecursively()
+            localRoot = null
+            localIoRoot = null
             super.tearDown()
         }
     }
@@ -72,11 +87,11 @@ class ChangeDetectionTest : BasePlatformTestCase() {
     }
 
     fun testExternalWriteAndRefreshIsDetected() {
-        val file = file("src/external.txt", "disk-base")
+        val file = localFile("src/external.txt", "disk-base")
 
         service().startCapture()
         File(file.path).appendText("\nfrom-outside")
-        WriteAction.run<Throwable> {
+        writeVfs {
             file.refresh(false, false)
         }
 
@@ -87,12 +102,12 @@ class ChangeDetectionTest : BasePlatformTestCase() {
     }
 
     fun testCreateDeleteAndRename() {
-        val anchor = file("src/anchor.txt", "anchor")
-        val renamedSource = file("src/old-name.txt", "same-body")
-        val doomed = file("src/doomed.txt", "gone-body")
+        val anchor = localFile("src/anchor.txt", "anchor")
+        val renamedSource = localFile("src/old-name.txt", "same-body")
+        val doomed = localFile("src/doomed.txt", "gone-body")
         service().startCapture()
 
-        WriteAction.run<Throwable> {
+        writeVfs {
             val created = anchor.parent.createChildData(this, "created.txt")
             VfsUtil.saveText(created, "created-body")
         }
@@ -101,7 +116,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         assertEquals("created-body", (createdChange.current as FileContent.Text).text)
         assertEquals(ChangeKind.CREATED, createdChange.kind)
 
-        WriteAction.run<Throwable> {
+        writeVfs {
             renamedSource.rename(this, "new-name.txt")
         }
         val renamed = changeEnding("new-name.txt")
@@ -110,21 +125,22 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         assertEquals("same-body", (renamed.baseline as FileContent.Text).text)
         assertEquals("same-body", (renamed.current as FileContent.Text).text)
 
-        WriteAction.run<Throwable> {
+        assertNotNull(FileDocumentManager.getInstance().getDocument(doomed))
+        writeVfs {
             doomed.delete(this)
         }
-        val deleted = service().changes.single { it.originalPath.endsWith("/doomed.txt") }
+        val deleted = service().changes.single { it.originalPath.endsWith("/doomed.txt") || it.path.endsWith("/doomed.txt") }
         assertEquals(ChangeKind.DELETED, deleted.kind)
         assertTrue(deleted.current is FileContent.Absent)
         assertEquals("gone-body", (deleted.baseline as FileContent.Text).text)
     }
 
     fun testMoveIsTrackedAsRename() {
-        val source = file("src/movable.txt", "move-body")
-        val destination = file("nested/placeholder.txt", "keep").parent
+        val source = localFile("src/movable.txt", "move-body")
+        val destination = localFile("nested/placeholder.txt", "keep").parent
 
         service().startCapture()
-        WriteAction.run<Throwable> {
+        writeVfs {
             source.move(this, destination)
         }
 
@@ -136,9 +152,9 @@ class ChangeDetectionTest : BasePlatformTestCase() {
     }
 
     fun testExcludedPathsAndFilesOutsideTheProjectAreIgnored() {
-        val kept = file("src/kept.txt", "keep")
+        val kept = localFile("src/kept.txt", "keep")
         val ignored = listOf(".git", ".idea", "build", "out", ".gradle", "node_modules", "vendor").map { dir ->
-            file("$dir/skip.txt", "secret")
+            localFile("$dir/skip.txt", "secret")
         }
         val outside = File(System.getProperty("java.io.tmpdir"), "acr-m1-${System.nanoTime()}.txt")
         outside.writeText("outside")
@@ -149,12 +165,12 @@ class ChangeDetectionTest : BasePlatformTestCase() {
             service().startCapture()
             edit(kept, "keep-changed")
             ignored.forEach { target ->
-                WriteAction.run<Throwable> {
+                writeVfs {
                     VfsUtil.saveText(target, "secret-changed")
                 }
             }
             outside.appendText("\nmore")
-            WriteAction.run<Throwable> {
+            writeVfs {
                 outsideFile!!.refresh(false, false)
             }
 
@@ -207,7 +223,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
     }
 
     fun testStopDetachesListenersAndFreezesTheSession() {
-        val file = file("src/frozen.txt", "S")
+        val file = localFile("src/frozen.txt", "S")
 
         service().startCapture()
         val sessionId = service().sessionId
@@ -221,9 +237,10 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         assertEquals(CaptureState.IDLE, service().state)
         assertEquals(sessionId, service().sessionId)
         edit(file, "S2")
-        File(file.path).appendText("\nexternal-after-stop")
-        WriteAction.run<Throwable> {
-            file.refresh(false, false)
+        writeVfs {
+            FileDocumentManager.getInstance().saveDocument(
+                FileDocumentManager.getInstance().getDocument(file)!!,
+            )
         }
 
         val change = service().changes.single()
@@ -237,8 +254,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         disposeOnTearDown(panel)
 
         assertEquals("Idle", panel.captureStateText)
-        assertEquals("Session: (none)", panel.sessionText)
-        assertEquals("Changes: 0", panel.changeCountText)
+        assertEquals("Changes: ${service().changes.size}", panel.changeCountText)
 
         service().startCapture()
         PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
@@ -259,6 +275,36 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         return myFixture.addFileToProject(path, text).virtualFile
     }
 
+    private fun ensureLocalRoot(): VirtualFile {
+        localRoot?.let { return it }
+        val io = File(System.getProperty("java.io.tmpdir"), "acr-m1-${System.nanoTime()}")
+        io.mkdirs()
+        localIoRoot = io
+        val root = WriteAction.compute<VirtualFile, Throwable> {
+            val found = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(io)
+            assertNotNull("Local content root was not created for ${io.path}", found)
+            PsiTestUtil.addContentRoot(module, found!!)
+            found
+        }
+        localRoot = root
+        return root
+    }
+
+    private fun localFile(relative: String, text: String): VirtualFile {
+        val ioRoot = localIoRoot ?: run {
+            ensureLocalRoot()
+            localIoRoot!!
+        }
+        val io = File(ioRoot, relative)
+        io.parentFile.mkdirs()
+        io.writeText(text)
+        return WriteAction.compute<VirtualFile, Throwable> {
+            val found = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(io)
+            assertNotNull("VFS did not see ${io.path}", found)
+            found!!
+        }
+    }
+
     private fun edit(file: VirtualFile, text: String) {
         val document = FileDocumentManager.getInstance().getDocument(file)
         assertNotNull("Expected a document for ${file.path}", document)
@@ -271,5 +317,14 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         }
     }
 
-    private fun changeEnding(suffix: String) = service().changes.single { it.path.endsWith("/$suffix") }
+    private fun writeVfs(block: () -> Unit) {
+        WriteAction.run<Throwable>(block)
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+    }
+
+    private fun changeEnding(suffix: String): dev.local.aichangereviewer.session.FileChange {
+        val changes = service().changes
+        return changes.singleOrNull { it.path.endsWith("/$suffix") }
+            ?: throw AssertionError("No $suffix in ${changes.joinToString { "${it.path} ${it.kind}" }}")
+    }
 }

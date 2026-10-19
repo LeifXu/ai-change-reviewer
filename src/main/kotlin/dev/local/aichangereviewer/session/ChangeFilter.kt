@@ -8,6 +8,7 @@ import com.intellij.openapi.fileTypes.FileTypeRegistry
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.VirtualFile
 import java.util.concurrent.ConcurrentHashMap
@@ -71,6 +72,34 @@ internal class ChangeFilter(
         structural.clear()
     }
 
+    /**
+     * A delete event can arrive after the VFS node is already invalid. The path is
+     * still enough to decide whether the file would have been tracked.
+     */
+    fun acceptsUnreadable(path: String): Boolean {
+        val name = path.substringAfterLast('/')
+        if (name.isBlank()) {
+            return false
+        }
+        if (FileTypeRegistry.getInstance().getFileTypeByFileName(name).isBinary) {
+            return false
+        }
+        if (FileTypeManager.getInstance().isFileIgnored(name)) {
+            return false
+        }
+        val normalized = path.trimEnd('/')
+        val io = java.io.File(path)
+        if (io.isFile && io.length() > maxBytes()) {
+            return false
+        }
+        return inRead {
+            val roots = ProjectRootManager.getInstance(project).contentRoots.map { it.path.trimEnd('/') }
+            val root = roots.firstOrNull { candidate -> normalized.startsWith("$candidate/") } ?: return@inRead false
+            val directories = normalized.removePrefix("$root/").split('/').dropLast(1)
+            directories.none { dir -> EXCLUDED_DIR_NAMES.any { it.equals(dir, ignoreCase = true) } }
+        }
+    }
+
     private fun computeStructural(file: VirtualFile): Boolean {
         if (isInsideExcludedDirectory(file)) {
             return false
@@ -100,14 +129,26 @@ internal class ChangeFilter(
     }
 
     private fun isInsideExcludedDirectory(fileOrDir: VirtualFile): Boolean {
-        val base = project.basePath ?: return false
-        val basePrefix = base.trimEnd('/') + "/"
+        val roots = ProjectRootManager.getInstance(project).contentRoots.map { it.path.trimEnd('/') }
+        if (roots.isEmpty()) {
+            return false
+        }
         var current: VirtualFile? = if (fileOrDir.isDirectory) fileOrDir else fileOrDir.parent
-        while (current != null && current.path.startsWith(basePrefix)) {
-            if (EXCLUDED_DIR_NAMES.any { it.equals(current.name, ignoreCase = true) }) {
+        while (current != null) {
+            val node = current
+            val path = node.path.trimEnd('/')
+            val containing = roots.filter { root -> path == root || path.startsWith("$root/") }
+            if (containing.isEmpty()) {
+                return false
+            }
+            val isRoot = containing.any { it == path }
+            if (!isRoot && EXCLUDED_DIR_NAMES.any { it.equals(node.name, ignoreCase = true) }) {
                 return true
             }
-            current = current.parent
+            if (isRoot) {
+                return false
+            }
+            current = node.parent
         }
         return false
     }

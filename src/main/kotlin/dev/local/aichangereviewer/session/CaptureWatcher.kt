@@ -23,6 +23,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
+import java.io.File
 import java.io.IOException
 
 /**
@@ -124,7 +125,7 @@ internal class CaptureWatcher(
     private fun beforeEvent(event: VFileEvent) {
         when (event) {
             is VFileContentChangeEvent -> rememberExisting(event.file)
-            is VFileDeleteEvent -> if (!event.file.isDirectory) rememberExisting(event.file)
+            is VFileDeleteEvent -> rememberDelete(event)
             is VFileCreateEvent -> rememberCreate(event.parent, event.childName, event.isDirectory)
             is VFileCopyEvent -> rememberCreate(event.newParent, event.newChildName, isDirectory = false)
             is VFileMoveEvent -> if (!event.file.isDirectory) rememberExisting(event.file, event.oldPath)
@@ -157,6 +158,22 @@ internal class CaptureWatcher(
         model.rememberBaseline(childPath(parent, childName), FileContent.Absent)
     }
 
+    private fun rememberDelete(event: VFileDeleteEvent) {
+        val file = event.file
+        if (isDirectory(file)) {
+            return
+        }
+        val path = event.path
+        val allowed = if (file.isValid) filter.accepts(file) else filter.acceptsUnreadable(path)
+        if (!allowed) {
+            return
+        }
+        // LocalFileSystem removes the bytes before before() runs, so a cached Document
+        // is the remaining copy of the pre-delete text.
+        val text = cachedDocumentText(file) ?: readText(file) ?: readLocalFile(path) ?: return
+        model.rememberBaseline(path, text)
+    }
+
     private fun rememberExisting(file: VirtualFile, path: String = file.path) {
         if (!filter.accepts(file)) {
             return
@@ -178,6 +195,14 @@ internal class CaptureWatcher(
             return markDeletedTree(event.path)
         }
         return model.applyContent(event.path, FileContent.Absent, System.currentTimeMillis())
+    }
+
+    private fun cachedDocumentText(file: VirtualFile): FileContent? {
+        val document = FileDocumentManager.getInstance().getCachedDocument(file) ?: return null
+        if (document.textLength.toLong() > maxBytes()) {
+            return null
+        }
+        return FileContent.Text(document.text)
     }
 
     private fun markDeletedTree(directoryPath: String): Boolean {
@@ -209,6 +234,13 @@ internal class CaptureWatcher(
         if (!file.isValid || !filter.accepts(file)) {
             return model.reject(oldPath)
         }
+        // A pure rename or move does not change bytes. If the pre-change read failed
+        // (the VFS node is already detached), the file at the new path still has the
+        // baseline content.
+        val content = currentContent(file)
+        if (content != null) {
+            model.rememberBaseline(oldPath, content)
+        }
         return model.applyRename(oldPath, newPath, System.currentTimeMillis())
     }
 
@@ -239,16 +271,39 @@ internal class CaptureWatcher(
     }
 
     private fun readText(file: VirtualFile): FileContent? {
-        return inRead {
-            if (!file.isValid || file.length > maxBytes()) {
-                return@inRead null
+        if (file.isValid && file.length > maxBytes()) {
+            return null
+        }
+        val fromVfs = if (file.isValid) {
+            inRead {
+                try {
+                    FileContent.Text(VfsUtilCore.loadText(file))
+                } catch (failure: IOException) {
+                    log.debug("Unable to read ${file.path} from VFS", failure)
+                    null
+                }
             }
-            try {
-                FileContent.Text(VfsUtilCore.loadText(file))
-            } catch (failure: IOException) {
-                log.debug("Unable to read ${file.path}", failure)
-                null
-            }
+        } else {
+            null
+        }
+        if (fromVfs != null) {
+            return fromVfs
+        }
+        // Delete and move events can detach the VFS node before before() runs.
+        // The bytes are still the pre-change content when the local file is readable.
+        return readLocalFile(file.path)
+    }
+
+    private fun readLocalFile(path: String): FileContent? {
+        val io = File(path)
+        if (!io.isFile || io.length() > maxBytes()) {
+            return null
+        }
+        return try {
+            FileContent.Text(io.readText())
+        } catch (failure: IOException) {
+            log.debug("Unable to read $path from disk", failure)
+            null
         }
     }
 
