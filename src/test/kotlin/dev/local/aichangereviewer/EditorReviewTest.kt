@@ -8,8 +8,6 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diff.DiffColors
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
-import com.intellij.openapi.editor.colors.EditorColorsScheme
-import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.markup.EffectType
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -248,14 +246,21 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(insertedStripe!!.rgb, ReviewColors.addedGutter(editor).rgb)
 
         val soft = Color(0xE8, 0xC4, 0xC0)
-        val stripe = Color(0xC4, 0x80, 0x78)
-        installDeleted(editor, TextAttributes(null, soft, null, null, Font.PLAIN).also { it.errorStripeColor = stripe })
-        assertEquals(soft.rgb, ReviewColors.deletedBackground(editor).rgb)
-        assertEquals(stripe.rgb, ReviewColors.deletedGutter(editor).rgb)
+        val stripe = Color(0xC4, 0x94, 0x90)
+        val page = editor.colorsScheme.defaultBackground
+        assertEquals(soft.rgb, ReviewColors.deletedBackgroundColor(soft, page, false).rgb)
+        assertEquals(stripe.rgb, ReviewColors.deletedGutterColor(stripe, page, false).rgb)
+        assertEquals(
+            ReviewColors.fallbackDeletedBackgroundLight.rgb,
+            ReviewColors.deletedBackgroundColor(Color(0xD6, 0xD6, 0xD6), page, false).rgb,
+        )
+        assertEquals(
+            ReviewColors.fallbackDeletedBackgroundDark.rgb,
+            ReviewColors.deletedBackgroundColor(null, page, true).rgb,
+        )
 
         val neon = Color(0xFF, 0x18, 0x18)
-        installDeleted(editor, TextAttributes(null, neon, Color.RED, EffectType.STRIKEOUT, Font.PLAIN))
-        val tamed = ReviewColors.deletedBackground(editor)
+        val tamed = ReviewColors.deletedBackgroundColor(neon, page, ReviewColors.dark(editor))
         assertTrue(ReviewColors.reddish(tamed))
         assertTrue(tamed.green > neon.green)
         assertTrue(tamed.blue > neon.blue)
@@ -706,12 +711,6 @@ class EditorReviewTest : BasePlatformTestCase() {
             assertNotNull(found)
             found!!
         }
-    }
-
-    private fun installDeleted(editor: Editor, attributes: TextAttributes) {
-        val scheme = editor.colorsScheme.clone() as EditorColorsScheme
-        scheme.setAttributes(DiffColors.DIFF_DELETED, attributes)
-        (editor as EditorEx).setColorsScheme(scheme)
     }
 
     private fun hunk(id: String, kind: HunkKind, start: Int, end: Int): ReviewHunk {

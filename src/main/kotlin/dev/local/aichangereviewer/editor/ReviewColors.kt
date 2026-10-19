@@ -41,19 +41,33 @@ internal object ReviewColors {
     fun addedGutter(editor: Editor): Color = green(editor, background = false)
 
     fun deletedBackground(editor: Editor): Color {
-        val scheme = color(editor, DiffColors.DIFF_DELETED, background = true)
-        if (scheme != null && reddish(scheme)) {
-            return tame(scheme, editor.colorsScheme.defaultBackground)
-        }
-        return if (dark(editor)) fallbackDeletedBackgroundDark else fallbackDeletedBackgroundLight
+        return deletedBackgroundColor(
+            color(editor, DiffColors.DIFF_DELETED, background = true),
+            editor.colorsScheme.defaultBackground,
+            dark(editor),
+        )
     }
 
     fun deletedGutter(editor: Editor): Color {
-        val scheme = color(editor, DiffColors.DIFF_DELETED, background = false)
-        if (scheme != null && reddish(scheme)) {
-            return tame(scheme, editor.colorsScheme.defaultBackground)
+        return deletedGutterColor(
+            color(editor, DiffColors.DIFF_DELETED, background = false),
+            editor.colorsScheme.defaultBackground,
+            dark(editor),
+        )
+    }
+
+    fun deletedBackgroundColor(schemeColor: Color?, editorBackground: Color, dark: Boolean): Color {
+        if (schemeColor != null && reddish(schemeColor)) {
+            return tame(schemeColor, editorBackground)
         }
-        return if (dark(editor)) fallbackDeletedGutterDark else fallbackDeletedGutterLight
+        return if (dark) fallbackDeletedBackgroundDark else fallbackDeletedBackgroundLight
+    }
+
+    fun deletedGutterColor(schemeColor: Color?, editorBackground: Color, dark: Boolean): Color {
+        if (schemeColor != null && reddish(schemeColor)) {
+            return tame(schemeColor, editorBackground)
+        }
+        return if (dark) fallbackDeletedGutterDark else fallbackDeletedGutterLight
     }
 
     fun deletedForeground(editor: Editor): Color = editor.colorsScheme.defaultForeground
