@@ -48,6 +48,20 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 
 M0 的 “Capturing” 只表示会话标志已打开，不会监听文件。
 
+### 仅用于界面预览的免费沙箱
+
+`runIde` 仍然启动 GoLand 2026.2.3。那是安装目标和 `verifyPlugin` 的检查对象，GoLand 会要求许可证。
+
+2025.3（build 253）起，JetBrains 不再单独发布 IntelliJ IDEA Community。同一 build 线里不需要许可证的 IDE 是统一发行的 IntelliJ IDEA。`intellijPlatformTesting.runIde` 注册了预览任务，只改沙箱，不改主依赖：
+
+```bash
+./gradlew runIdePreview
+```
+
+它使用 `IntelliJPlatformType.IntellijIdea`、版本 `2026.2.3`（本环境解析为 IntelliJ IDEA 2026.2.3，build `IU-262.10968.63`）。官方说明里，统一发行版的核心功能免费，不需要授权或激活。本仓库在本机启动后核对过：没有许可证对话框，也没有登录；日志为 `Trial was not started, skipping paid plugins loading`，Tools 菜单和工具窗口可以操作。
+
+`test`、`buildPlugin`、`verifyPlugin` 仍针对 GoLand `GO-262.10968.67`。
+
 ### 调试
 
 调试沙箱 IDE，而不是调试 Gradle 进程：

@@ -1,6 +1,7 @@
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.testing.Test
 import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 plugins {
@@ -32,6 +33,19 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "262"
             untilBuild = "262.*"
+        }
+    }
+}
+
+// Preview-only sandbox. The primary dependency stays GoLand 2026.2.3.
+// IntelliJ IDEA Community (IC) is not published for builds >= 253; the unified
+// IntelliJ IDEA distribution is the license-free 262 target.
+intellijPlatformTesting {
+    runIde {
+        register("runIdePreview") {
+            type = IntelliJPlatformType.IntellijIdea
+            version = "2026.2.3"
+            useInstaller = true
         }
     }
 }
