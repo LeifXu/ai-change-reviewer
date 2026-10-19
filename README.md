@@ -79,7 +79,7 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 捕获进行中，并且该文件还有 pending hunk 时：
 
 - 新增、修改的当前行用 `MarkupModel.addRangeHighlighter` 铺绿色背景，并在行号槽画一条绿色标记
-- 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方，红底、删除线。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
+- 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方：编辑器正常文字色，浅红色背景，没有删除线。颜色优先取配色方案的 `DiffColors.DIFF_DELETED`；方案色是灰色或缺失时用浅红色回退（浅色 `0xF6E6E4`，深色 `0x3E2E2E`）。新增行的绿色优先取 `DIFF_INSERTED`，其次 `DIFF_MODIFIED`。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
 - 每个 hunk 下方（删除则在红色文本和后文之间）有 Accept、Reject、Show diff。点击和对应的快捷键动作都走 `ReviewOperations`，再进入 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变
 - 编辑器顶部通知条（`EditorNotificationPanel`）显示 pending 位置，例如 `Review 2/5`，未保存时是 `Review 2/5 · not saved`，以及 Accept file、Reject file、Previous、Next。这些按钮调用同一组 `ReviewOperations` 方法。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
 - **Next change** 是 Alt+Page Down，**Previous change** 是 Alt+Page Up。Alt+Shift+Up / Down 已经是“上移 / 下移当前行”，所以没有占用。到最后一个再 Next 会回到第一个

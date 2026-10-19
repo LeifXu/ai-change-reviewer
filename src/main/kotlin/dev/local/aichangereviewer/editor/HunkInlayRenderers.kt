@@ -45,21 +45,19 @@ internal class DeletedLinesRenderer(
         val canvas = graphics.create() as Graphics2D
         try {
             canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-            canvas.color = ReviewColors.deletedBackground
+            canvas.color = ReviewColors.deletedBackground(editor)
             canvas.fillRect(targetRegion.x, targetRegion.y, targetRegion.width, targetRegion.height)
-            canvas.color = ReviewColors.deletedGutter
+            canvas.color = ReviewColors.deletedGutter(editor)
             canvas.fillRect(targetRegion.x, targetRegion.y, 4, targetRegion.height)
             canvas.font = editor.colorsScheme.getFont(EditorFontType.PLAIN)
-            canvas.color = ReviewColors.deletedForeground
+            // Normal editor text on the red fill. textAttributes is ignored on
+            // purpose: a strikeout effect from the caret line must not cross the deleted text.
+            canvas.color = ReviewColors.deletedForeground(editor)
             val metrics = canvas.fontMetrics
             val lineHeight = editor.lineHeight.coerceAtLeast(16)
             var baseline = targetRegion.y + metrics.ascent + ((lineHeight - metrics.height) / 2).coerceAtLeast(0)
             for (line in lines) {
-                val textX = targetRegion.x + 12
-                canvas.drawString(line, textX, baseline)
-                val width = metrics.stringWidth(line).coerceAtLeast(8)
-                val strike = baseline - metrics.ascent / 3
-                canvas.drawLine(textX, strike, textX + width, strike)
+                canvas.drawString(line, targetRegion.x + 12, baseline)
                 baseline += lineHeight
             }
         } finally {

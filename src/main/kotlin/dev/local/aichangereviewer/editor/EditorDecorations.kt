@@ -57,7 +57,7 @@ internal class EditorDecorations(
                 addGreen(hunk)
             }
             if (hunk.kind == HunkKind.DELETED) {
-                addGutter(hunk, ReviewColors.deletedGutter, "Deleted")
+                addGutter(hunk, ReviewColors.deletedGutter(editor), "Deleted")
             }
             if (hunk.kind != HunkKind.ADDED) {
                 val lines = DeletedLinesRenderer.visualLines(hunk.baselineText)
@@ -88,7 +88,7 @@ internal class EditorDecorations(
     private fun addGreen(hunk: ReviewHunk) {
         val range = changedLineOffsets(hunk) ?: return
         val attributes = TextAttributes()
-        attributes.backgroundColor = ReviewColors.addedBackground
+        attributes.backgroundColor = ReviewColors.addedBackground(editor)
         // LINES_IN_RANGE paints every line the interval touches, including a line
         // whose start offset is the exclusive end. endOffset2 sits on the next
         // line, so the highlight has to stop at the last changed line's content.
@@ -101,9 +101,10 @@ internal class EditorDecorations(
         )
         highlighter.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
         highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.GREEN)
-        highlighter.setErrorStripeMarkColor(ReviewColors.addedGutter)
+        val gutter = ReviewColors.addedGutter(editor)
+        highlighter.setErrorStripeMarkColor(gutter)
         highlighter.errorStripeTooltip = "Added"
-        highlighter.lineMarkerRenderer = gutterBar(ReviewColors.addedGutter)
+        highlighter.lineMarkerRenderer = gutterBar(gutter)
         highlighters.add(highlighter)
         greenMarks.add(GreenMark(hunk.id, highlighter.startOffset, highlighter.endOffset))
     }

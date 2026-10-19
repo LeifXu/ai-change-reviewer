@@ -5,8 +5,13 @@ import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
+import com.intellij.openapi.diff.DiffColors
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.colors.EditorColorsScheme
+import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.editor.markup.EffectType
+import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
@@ -34,8 +39,14 @@ import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.session.ReviewHunk
 import dev.local.aichangereviewer.session.ReviewSessionService
 import dev.local.aichangereviewer.toolwindow.ReviewToolWindowPanel
+import java.awt.Color
+import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.Rectangle
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
+import java.awt.image.BufferedImage
 import java.io.File
 import javax.swing.KeyStroke
 import javax.swing.JLabel
@@ -128,7 +139,11 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(document(modified).getLineEndOffset(modifiedHunk.endLine2 - 1), modifiedGreen.endOffset)
         val greenAttributes = modifiedGreen.getTextAttributes(modifiedEditor.colorsScheme)
         assertNotNull(greenAttributes)
-        assertEquals(ReviewColors.addedBackground.rgb, greenAttributes!!.backgroundColor.rgb)
+        assertEquals(ReviewColors.addedBackground(modifiedEditor).rgb, greenAttributes!!.backgroundColor.rgb)
+        assertEquals(
+            ReviewColors.addedGutter(modifiedEditor).rgb,
+            modifiedGreen.getErrorStripeMarkColor(modifiedEditor.colorsScheme)!!.rgb,
+        )
         val modifiedDeleted = deletedRenderers(modifiedEditor).single()
         assertTrue(modifiedDeleted.sourceText.contains("alpha"))
         assertFalse(document(modified).text.contains("alpha"))
@@ -156,6 +171,96 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(marks)
         assertEquals(modifiedHunk.id, marks!!.green.single().hunkId)
         assertEquals(modifiedHunk.baselineText, marks.deleted.single().text)
+        val removedGutter = removedEditor.markupModel.allHighlighters.single {
+            it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GUTTER &&
+                it.getUserData(EditorReviewKeys.HUNK_ID) == removedHunk.id
+        }
+        assertEquals(
+            ReviewColors.deletedGutter(removedEditor).rgb,
+            removedGutter.getErrorStripeMarkColor(removedEditor.colorsScheme)!!.rgb,
+        )
+    }
+
+    fun testDeletedRendererDoesNotApplyStrikethrough() {
+        val removed = file("src/strike.txt", "keep\nremove-me\n")
+        service().startCapture()
+        edit(removed, "keep\n")
+        dispatch()
+        val editor = openEditor(removed)
+        dispatch()
+        val inlay = editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+            .single { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.DELETED }
+        val renderer = inlay.renderer as DeletedLinesRenderer
+        val log = PaintLog()
+        val image = BufferedImage(480, 64, BufferedImage.TYPE_INT_ARGB)
+        val graphics = RecordingGraphics(image.createGraphics(), log)
+        val strike = TextAttributes(Color.RED, Color.RED, Color.RED, EffectType.STRIKEOUT, Font.PLAIN)
+        renderer.paint(inlay, graphics as Graphics, Rectangle(0, 0, 480, 40), strike)
+
+        assertEquals(0, log.lines)
+        assertEquals("remove-me", log.strings.single())
+        assertEquals(editor.colorsScheme.defaultForeground.rgb, log.stringColors.single().rgb)
+        assertEquals(ReviewColors.deletedForeground(editor).rgb, log.stringColors.single().rgb)
+        assertEquals(ReviewColors.deletedBackground(editor).rgb, log.fills[0].color.rgb)
+        assertEquals(480, log.fills[0].width)
+        assertEquals(ReviewColors.deletedGutter(editor).rgb, log.fills[1].color.rgb)
+        assertEquals(4, log.fills[1].width)
+        val background = log.fills[0].color
+        assertTrue(ReviewColors.reddish(background))
+        assertFalse(background.rgb == Color(0x5C, 0x1F, 0x1A).rgb)
+        assertFalse(background.rgb == Color(0xFF, 0xD7, 0xD5).rgb)
+        val gutterMark = editor.markupModel.allHighlighters.single {
+            it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GUTTER
+        }
+        log.lines = 0
+        log.fills.clear()
+        gutterMark.lineMarkerRenderer!!.paint(editor, graphics, Rectangle(10, 4, 12, 18))
+        assertEquals(0, log.lines)
+        assertEquals(4, log.fills.single().width)
+        assertEquals(ReviewColors.deletedGutter(editor).rgb, log.fills.single().color.rgb)
+        graphics.dispose()
+    }
+
+    fun testDiffColorsFollowTheSchemeAndFallBackWhenNeutral() {
+        val editor = openEditor(file("src/palette.txt", "one\n"))
+        val schemeDeleted = editor.colorsScheme.getAttributes(DiffColors.DIFF_DELETED)?.backgroundColor
+        val deleted = ReviewColors.deletedBackground(editor)
+        if (schemeDeleted == null || !ReviewColors.reddish(schemeDeleted)) {
+            val expected = if (ReviewColors.dark(editor)) {
+                ReviewColors.fallbackDeletedBackgroundDark
+            } else {
+                ReviewColors.fallbackDeletedBackgroundLight
+            }
+            assertEquals(expected.rgb, deleted.rgb)
+            val gutter = if (ReviewColors.dark(editor)) {
+                ReviewColors.fallbackDeletedGutterDark
+            } else {
+                ReviewColors.fallbackDeletedGutterLight
+            }
+            assertEquals(gutter.rgb, ReviewColors.deletedGutter(editor).rgb)
+        }
+        assertTrue(ReviewColors.reddish(deleted))
+        val inserted = editor.colorsScheme.getAttributes(DiffColors.DIFF_INSERTED)?.backgroundColor
+        assertNotNull(inserted)
+        assertEquals(inserted!!.rgb, ReviewColors.addedBackground(editor).rgb)
+        val insertedStripe = editor.colorsScheme.getAttributes(DiffColors.DIFF_INSERTED)?.errorStripeColor
+        assertNotNull(insertedStripe)
+        assertEquals(insertedStripe!!.rgb, ReviewColors.addedGutter(editor).rgb)
+
+        val soft = Color(0xE8, 0xC4, 0xC0)
+        val stripe = Color(0xC4, 0x80, 0x78)
+        installDeleted(editor, TextAttributes(null, soft, null, null, Font.PLAIN).also { it.errorStripeColor = stripe })
+        assertEquals(soft.rgb, ReviewColors.deletedBackground(editor).rgb)
+        assertEquals(stripe.rgb, ReviewColors.deletedGutter(editor).rgb)
+
+        val neon = Color(0xFF, 0x18, 0x18)
+        installDeleted(editor, TextAttributes(null, neon, Color.RED, EffectType.STRIKEOUT, Font.PLAIN))
+        val tamed = ReviewColors.deletedBackground(editor)
+        assertTrue(ReviewColors.reddish(tamed))
+        assertTrue(tamed.green > neon.green)
+        assertTrue(tamed.blue > neon.blue)
+        assertFalse(tamed.rgb == neon.rgb)
+        assertEquals(editor.colorsScheme.defaultForeground.rgb, ReviewColors.deletedForeground(editor).rgb)
     }
 
     fun testAcceptRejectAndStopClearDecorations() {
@@ -603,6 +708,12 @@ class EditorReviewTest : BasePlatformTestCase() {
         }
     }
 
+    private fun installDeleted(editor: Editor, attributes: TextAttributes) {
+        val scheme = editor.colorsScheme.clone() as EditorColorsScheme
+        scheme.setAttributes(DiffColors.DIFF_DELETED, attributes)
+        (editor as EditorEx).setColorsScheme(scheme)
+    }
+
     private fun hunk(id: String, kind: HunkKind, start: Int, end: Int): ReviewHunk {
         return ReviewHunk(
             id = id,
@@ -632,4 +743,123 @@ class EditorReviewTest : BasePlatformTestCase() {
             hunks = hunks.toList(),
         )
     }
+}
+
+private class PaintFill(val color: Color, val width: Int)
+
+private class PaintLog {
+    var lines: Int = 0
+    val fills = ArrayList<PaintFill>()
+    val strings = ArrayList<String>()
+    val stringColors = ArrayList<Color>()
+}
+
+/**
+ * Records [Graphics.drawLine] and the colors used for fills and strings.
+ * Only the calls made by the deleted-line renderer are implemented.
+ */
+private class RecordingGraphics(
+    private val delegate: Graphics2D,
+    private val log: PaintLog,
+) : Graphics2D() {
+    override fun create(): Graphics = RecordingGraphics(delegate.create() as Graphics2D, log)
+
+    override fun drawLine(x1: Int, y1: Int, x2: Int, y2: Int) {
+        log.lines += 1
+    }
+
+    override fun fillRect(x: Int, y: Int, width: Int, height: Int) {
+        log.fills.add(PaintFill(color, width))
+        delegate.fillRect(x, y, width, height)
+    }
+
+    override fun drawString(text: String, x: Int, y: Int) {
+        log.strings.add(text)
+        log.stringColors.add(color)
+        delegate.drawString(text, x, y)
+    }
+
+    override fun setColor(color: Color?) {
+        delegate.color = color
+    }
+
+    override fun getColor(): Color = delegate.color
+
+    override fun setFont(font: Font?) {
+        delegate.font = font
+    }
+
+    override fun getFont(): Font = delegate.font
+
+    override fun getFontMetrics(font: Font): java.awt.FontMetrics = delegate.getFontMetrics(font)
+
+    override fun setRenderingHint(hintKey: java.awt.RenderingHints.Key, hintValue: Any?) {
+        delegate.setRenderingHint(hintKey, hintValue)
+    }
+
+    override fun dispose() {
+        delegate.dispose()
+    }
+
+    override fun translate(x: Int, y: Int) = unsupported()
+    override fun setPaintMode() = unsupported()
+    override fun setXORMode(color: Color?) = unsupported()
+    override fun getClipBounds(): Rectangle = delegate.clipBounds
+    override fun clipRect(x: Int, y: Int, width: Int, height: Int) = unsupported()
+    override fun setClip(x: Int, y: Int, width: Int, height: Int) = unsupported()
+    override fun getClip(): java.awt.Shape? = delegate.clip
+    override fun setClip(clip: java.awt.Shape?) = unsupported()
+    override fun copyArea(x: Int, y: Int, width: Int, height: Int, dx: Int, dy: Int) = unsupported()
+    override fun clearRect(x: Int, y: Int, width: Int, height: Int) = unsupported()
+    override fun drawRoundRect(x: Int, y: Int, width: Int, height: Int, arcWidth: Int, arcHeight: Int) = unsupported()
+    override fun fillRoundRect(x: Int, y: Int, width: Int, height: Int, arcWidth: Int, arcHeight: Int) = unsupported()
+    override fun drawOval(x: Int, y: Int, width: Int, height: Int) = unsupported()
+    override fun fillOval(x: Int, y: Int, width: Int, height: Int) = unsupported()
+    override fun drawArc(x: Int, y: Int, width: Int, height: Int, startAngle: Int, arcAngle: Int) = unsupported()
+    override fun fillArc(x: Int, y: Int, width: Int, height: Int, startAngle: Int, arcAngle: Int) = unsupported()
+    override fun drawPolyline(xPoints: IntArray, yPoints: IntArray, nPoints: Int) = unsupported()
+    override fun drawPolygon(xPoints: IntArray, yPoints: IntArray, nPoints: Int) = unsupported()
+    override fun fillPolygon(xPoints: IntArray, yPoints: IntArray, nPoints: Int) = unsupported()
+    override fun drawString(iterator: java.text.AttributedCharacterIterator, x: Int, y: Int) = unsupported()
+    override fun drawImage(image: java.awt.Image, x: Int, y: Int, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun drawImage(image: java.awt.Image, x: Int, y: Int, width: Int, height: Int, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun drawImage(image: java.awt.Image, x: Int, y: Int, bgcolor: Color?, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun drawImage(image: java.awt.Image, x: Int, y: Int, width: Int, height: Int, bgcolor: Color?, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun drawImage(image: java.awt.Image, dx1: Int, dy1: Int, dx2: Int, dy2: Int, sx1: Int, sy1: Int, sx2: Int, sy2: Int, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun drawImage(image: java.awt.Image, dx1: Int, dy1: Int, dx2: Int, dy2: Int, sx1: Int, sy1: Int, sx2: Int, sy2: Int, bgcolor: Color?, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun draw(shape: java.awt.Shape) = unsupported()
+    override fun drawImage(image: java.awt.Image, xform: java.awt.geom.AffineTransform, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
+    override fun drawImage(image: BufferedImage, op: java.awt.image.BufferedImageOp, x: Int, y: Int) = unsupported()
+    override fun drawRenderedImage(image: java.awt.image.RenderedImage, xform: java.awt.geom.AffineTransform) = unsupported()
+    override fun drawRenderableImage(image: java.awt.image.renderable.RenderableImage, xform: java.awt.geom.AffineTransform) = unsupported()
+    override fun drawString(text: String, x: Float, y: Float) = unsupported()
+    override fun drawString(iterator: java.text.AttributedCharacterIterator, x: Float, y: Float) = unsupported()
+    override fun drawGlyphVector(g: java.awt.font.GlyphVector, x: Float, y: Float) = unsupported()
+    override fun fill(shape: java.awt.Shape) = unsupported()
+    override fun hit(rect: Rectangle, shape: java.awt.Shape, onStroke: Boolean): Boolean = unsupported()
+    override fun getDeviceConfiguration(): java.awt.GraphicsConfiguration = delegate.deviceConfiguration
+    override fun setComposite(comp: java.awt.Composite) = unsupported()
+    override fun setPaint(paint: java.awt.Paint) = unsupported()
+    override fun setStroke(stroke: java.awt.Stroke) = unsupported()
+    override fun getRenderingHint(hintKey: java.awt.RenderingHints.Key): Any? = delegate.getRenderingHint(hintKey)
+    override fun setRenderingHints(hints: Map<*, *>?) = unsupported()
+    override fun addRenderingHints(hints: Map<*, *>?) = unsupported()
+    override fun getRenderingHints(): java.awt.RenderingHints = delegate.renderingHints
+    override fun translate(tx: Double, ty: Double) = unsupported()
+    override fun rotate(theta: Double) = unsupported()
+    override fun rotate(theta: Double, x: Double, y: Double) = unsupported()
+    override fun scale(sx: Double, sy: Double) = unsupported()
+    override fun shear(shx: Double, shy: Double) = unsupported()
+    override fun transform(xform: java.awt.geom.AffineTransform) = unsupported()
+    override fun setTransform(xform: java.awt.geom.AffineTransform) = unsupported()
+    override fun getTransform(): java.awt.geom.AffineTransform = delegate.transform
+    override fun getPaint(): java.awt.Paint = delegate.paint
+    override fun getComposite(): java.awt.Composite = delegate.composite
+    override fun setBackground(color: Color?) = unsupported()
+    override fun getBackground(): Color = delegate.background
+    override fun getStroke(): java.awt.Stroke = delegate.stroke
+    override fun clip(shape: java.awt.Shape) = unsupported()
+    override fun getFontRenderContext(): java.awt.font.FontRenderContext = delegate.fontRenderContext
+
+    private fun unsupported(): Nothing = throw UnsupportedOperationException("not used by DeletedLinesRenderer")
 }
