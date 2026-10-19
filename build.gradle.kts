@@ -1,6 +1,7 @@
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.testing.Test
 import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.language.jvm.tasks.ProcessResources
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
@@ -52,4 +53,10 @@ intellijPlatformTesting {
 
 tasks.withType<Test>().configureEach {
     maxHeapSize = "2g"
+}
+
+tasks.named<ProcessResources>("processResources") {
+    from("scripts") {
+        into("scripts")
+    }
 }

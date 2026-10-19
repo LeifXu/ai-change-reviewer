@@ -5,9 +5,10 @@
     <vendor>Local</vendor>
     <description><![CDATA[
         <p>Personal, locally installed tool window for reviewing file changes made by external AI tools.</p>
-        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors mark added and modified lines in green and show deleted baseline text on a soft red background. Each pending hunk has Accept, Reject, and Show diff. Alt+Page Down and Alt+Page Up move between pending hunks across files. Alt+Shift+Y accepts the change at the caret and Alt+Shift+N rejects it. Every review operation is an action under AI Change Reviewer and can be bound in Settings | Keymap. The tool window lists every changed file. It does not call any AI model.</p>
+        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors mark added and modified lines in green and show deleted baseline text on a soft red background. Each pending hunk has Accept, Reject, and Show diff. Alt+Page Down and Alt+Page Up move between pending hunks across files. Alt+Shift+Y accepts the change at the caret and Alt+Shift+N rejects it. Every review operation is an action under AI Change Reviewer and can be bound in Settings | Keymap. The tool window lists every changed file. A loopback HTTP entry records an external agent turn for the open project. It does not call any AI model and it does not edit Codex config.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.5.0 — External turns. A loopback-only HTTP entry on the IDE built-in server accepts a turn signal (cwd, optional session and turn ids, source, optional summary). A random token is stored under the IDE system directory. Codex notify scripts forward agent-turn-complete without editing Codex config. A turn during capture is recorded and a balloon offers Review. A turn with no capture does not invent a baseline. External disk changes during capture can notify on their own. Typing in the IDE does not.</p>
         <p>0.4.0 — Editor review. Added and modified lines are green, using the scheme diff colors when they are green. Deleted baseline text is a read-only inlay: the editor's normal text color on a soft red background (the scheme's deleted diff color when that color is red), with no strikethrough, and it is not inserted into the document. Each hunk has Accept, Reject, and Show diff, which use the same session actions as the tool window. Alt+Page Down and Alt+Page Up move between pending hunks, including into the next file, and the editor banner shows progress such as Review 2/5. Accept change at caret is Alt+Shift+Y and Reject change at caret is Alt+Shift+N. Every other review operation is registered with no default shortcut and can be bound under AI Change Reviewer in Settings | Keymap. Reject still changes only the Document, so the file stays modified until you save. The tool window lists every changed file; double-click opens the first pending hunk. Action buttons stay in two rows so they no longer cover the status bar.</p>
         <p>0.3.0 — Diff and per-hunk review. Each changed file is split into added, deleted, and modified hunks with stable ids. Accept keeps the current text. Reject reverts only that hunk, or stops when the region no longer matches. The tool window shows progress and the hunk list.</p>
         <p>0.2.1 — External shell writes show up while capturing, without Reload All from Disk. Content roots are watched for the session and refreshed asynchronously about once a second.</p>
@@ -28,6 +29,12 @@
         <notificationGroup id="AI Change Reviewer" displayType="BALLOON" isLogByDefault="true"/>
         <editorNotificationProvider implementation="dev.local.aichangereviewer.editor.ReviewEditorBannerProvider"/>
         <postStartupActivity implementation="dev.local.aichangereviewer.editor.EditorReviewStartup"/>
+        <postStartupActivity implementation="dev.local.aichangereviewer.external.ExternalReviewStartup"/>
+        <httpRequestHandler implementation="dev.local.aichangereviewer.external.TurnNotifyHttpService"/>
+        <projectConfigurable instance="dev.local.aichangereviewer.external.ReviewSettingsConfigurable"
+                             id="dev.local.aichangereviewer.settings"
+                             displayName="AI Change Reviewer"
+                             nonDefaultProject="true"/>
     </extensions>
 
     <actions>
