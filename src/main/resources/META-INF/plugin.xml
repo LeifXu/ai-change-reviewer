@@ -5,9 +5,10 @@
     <vendor>Local</vendor>
     <description><![CDATA[
         <p>Personal, locally installed tool window for reviewing file changes made by external AI tools.</p>
-        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, the tool window lists files created, modified, deleted, or renamed in the IDE or on disk. It does not call any AI model.</p>
+        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, the tool window lists files created, modified, deleted, or renamed in the IDE or on disk, and splits each file into hunks that can be accepted or rejected. It does not call any AI model.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.3.0 — Diff and per-hunk review. Each changed file is split into added, deleted, and modified hunks with stable ids. Accept keeps the current text. Reject reverts only that hunk, or stops when the region no longer matches. The tool window shows progress and the hunk list.</p>
         <p>0.2.1 — External shell writes show up while capturing, without Reload All from Disk. Content roots are watched for the session and refreshed asynchronously about once a second.</p>
         <p>0.2.0 — File snapshots and change detection: lazy baselines, Document and VFS listeners, ignore rules, and a live changed-file list.</p>
         <p>0.1.0 — Runnable plugin shell: capture session state, tool window, and tests.</p>
@@ -23,6 +24,7 @@
                     anchor="right"
                     icon="AllIcons.Actions.Diff"
                     factoryClass="dev.local.aichangereviewer.toolwindow.ReviewToolWindowFactory"/>
+        <notificationGroup id="AI Change Reviewer" displayType="BALLOON" isLogByDefault="true"/>
     </extensions>
 
     <actions>

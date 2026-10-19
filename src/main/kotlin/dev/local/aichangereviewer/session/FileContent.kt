@@ -10,3 +10,8 @@ sealed class FileContent {
     data object Absent : FileContent()
     data class Text(val text: String) : FileContent()
 }
+
+internal fun FileContent.textOrEmpty(): String = when (this) {
+    is FileContent.Absent -> ""
+    is FileContent.Text -> text
+}

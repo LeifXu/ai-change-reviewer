@@ -15,6 +15,8 @@ data class FileChange(
     val kind: ChangeKind,
     val firstChangedAt: Long,
     val lastChangedAt: Long,
+    val hunks: List<ReviewHunk> = emptyList(),
+    val reviewedHunks: Int = 0,
 ) {
     fun displayLabel(basePath: String?): String {
         val currentLabel = relativize(basePath, path)

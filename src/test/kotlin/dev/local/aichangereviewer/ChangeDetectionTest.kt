@@ -11,6 +11,7 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.local.aichangereviewer.session.CaptureState
+import dev.local.aichangereviewer.session.ChangeFilter
 import dev.local.aichangereviewer.session.ChangeKind
 import dev.local.aichangereviewer.session.FileContent
 import dev.local.aichangereviewer.session.ReviewSessionService
@@ -28,6 +29,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         super.setUp()
         service().notificationDelayMillis = 0
         service().externalRefreshIntervalMillis = 0
+        service().maxFileBytes = ChangeFilter.DEFAULT_MAX_FILE_BYTES
     }
 
     override fun tearDown() {
