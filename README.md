@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前版本：**0.6.0**（界面打磨，审阅逻辑仍是 M4）。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放圆角的 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。
+当前版本：**0.6.0**（界面打磨，审阅逻辑仍是 M4）。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放圆角的 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。目前只保证 Windows 上的 GoLand。WSL 路径和脚本还在，但是实验性的，暂不维护。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -215,8 +215,8 @@ zip 位于 `build/distributions/`，当前文件名是 `ai-change-reviewer-0.5.0
 
 | 文件 | 用途 |
 | --- | --- |
-| `notify-codex.ps1` | Windows 本机，或由 WSL 通过 `powershell.exe` 调用。把 `/mnt/<盘>/...` 转成 `X:\...`，把其它绝对 Linux 路径转成 `\\wsl$\<发行版>\...`（发行版取 `WSL_DISTRO_NAME`），再 POST 到 `127.0.0.1`。 |
-| `notify-codex.sh` | Linux / macOS IDE，以及 WSL 里的 Codex。在 WSL 中交给上面的 ps1。否则用 python3 补上 `cwd` 和 `source`，再用 curl POST。 |
+| `notify-codex.ps1` | Windows 本机。脚本里仍保留 WSL 路径转换（`/mnt/<盘>/...` 到 `X:\...`，其它绝对 Linux 路径到 `\\wsl$\<发行版>\...`），这部分是实验性的，暂不维护。 |
+| `notify-codex.sh` | Linux / macOS IDE。在 WSL 里会交给上面的 ps1；这条 WSL 路径是实验性的，暂不维护。 |
 | `notify-codex.cmd` | 转给同目录的 ps1。Codex 的 JSON 含空格，更稳妥的是下面的 `powershell.exe -File` 行，而不是 `%*`。 |
 
 你自己把下面一行加进 `~/.codex/config.toml`（把路径换成脚本的真实路径）。插件不会写这个文件。
@@ -227,7 +227,7 @@ Windows 上的 Codex，IDE 也在 Windows：
 notify = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\path\\to\\notify-codex.ps1"]
 ```
 
-WSL 里的 Codex，IDE 在 Windows（脚本发现 WSL 后调用 `powershell.exe`，不改 WSL 网络）：
+WSL 里的 Codex、IDE 在 Windows：实验性，暂不维护。脚本发现 WSL 后仍会调用 `powershell.exe`，不改 WSL 网络。需要时可以自己试：
 
 ```toml
 notify = ["/path/to/notify-codex.sh"]
@@ -267,5 +267,5 @@ Windows 上脚本默认在 `%LOCALAPPDATA%\JetBrains` 和 `%USERPROFILE%\.cache\
 - **M1** 文件快照与变更检测：Document / VFS 监听、排除规则、防抖、去重。基线包含捕获开始前已经存在的未提交改动。
 - **M2** Diff 与按 hunk 审阅：行级 hunk、稳定 id、接受 / 拒绝、冲突时不写文件、工具窗口进度。
 - **M3** 编辑器 UI：新增为绿色、删除为红色 inlay；行内接受或拒绝；上一个 / 下一个（Alt+Page Up / Alt+Page Down）。
-- **M4** 外部回合信号：回环 HTTP 入口、Codex notify 脚本、按工作目录关联到已打开的项目。完成通知不是开始基线。（当前）
+- **M4** 外部回合信号：回环 HTTP 入口、Codex notify 脚本、按工作目录关联到已打开的项目。完成通知不是开始基线。目前只保证 Windows；WSL 脚本保留为实验性、暂不维护。
 - **M5** 冲突处理、自动化测试与稳定性。
