@@ -84,7 +84,9 @@ internal class CaptureWatcher(
         val document = event.document
         val file = FileDocumentManager.getInstance().getFile(document) ?: return
         if (document.textLength.toLong() > maxBytes()) {
-            if (model.reject(file.path)) {
+            val noted = model.noteOversized(file.path)
+            val removed = model.reject(file.path)
+            if (noted || removed) {
                 onActivity()
             }
             return
@@ -92,6 +94,7 @@ internal class CaptureWatcher(
         if (!filter.accepts(file)) {
             return
         }
+        model.noteUserEdit(file.path, document.text)
         if (model.applyContent(file.path, FileContent.Text(document.text), System.currentTimeMillis())) {
             onActivity()
         }
@@ -183,6 +186,10 @@ internal class CaptureWatcher(
     }
 
     private fun applyFileContent(file: VirtualFile): Boolean {
+        if (file.isValid && file.length > maxBytes()) {
+            val noted = model.noteOversized(file.path)
+            return model.reject(file.path) || noted
+        }
         if (!filter.accepts(file)) {
             return model.reject(file.path)
         }

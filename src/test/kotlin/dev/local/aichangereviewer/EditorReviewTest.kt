@@ -467,7 +467,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(origin.y + label.height <= banner.height)
     }
 
-    fun testRejectLeavesTheDocumentUnsaved() {
+    fun testRejectSavesTheDocumentAndUndoLeavesItModified() {
         val file = localFile("src/dirty.txt", "alpha\nkeep\nbeta\n")
         service().startCapture()
         WriteAction.run<Throwable> {
@@ -494,11 +494,19 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(document.text.contains("alpha"))
         assertFalse(document.text.contains("ALPHA"))
         assertTrue(document.text.contains("BETA"))
-        assertEquals("ALPHA\nkeep\nBETA\n", File(file.path).readText())
-        assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(document))
+        assertEquals(document.text, File(file.path).readText())
+        assertFalse(FileDocumentManager.getInstance().isDocumentUnsaved(document))
         val after = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
         assertNotNull(after)
-        assertTrue(findProgress(after!!)!!.accessibleContext.accessibleName.contains("not saved"))
+        assertFalse(findProgress(after!!)!!.accessibleContext.accessibleName.contains("not saved"))
+
+        val editor = selectedFileEditor(file)
+        val undo = com.intellij.openapi.command.undo.UndoManager.getInstance(project)
+        assertTrue(undo.isUndoAvailable(editor))
+        undo.undo(editor)
+        dispatch()
+        assertTrue(document.text.contains("ALPHA"))
+        assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(document))
     }
 
     fun testControlHitTestingRejectsOnlyThatHunk() {

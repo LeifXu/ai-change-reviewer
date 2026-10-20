@@ -1,5 +1,7 @@
 package dev.local.aichangereviewer.external
 
+import dev.local.aichangereviewer.session.PathKeys
+
 /**
  * Decides whether a turn's working directory belongs to an open project.
  *
@@ -37,16 +39,5 @@ internal object ProjectAssociation {
         return a == b || a.startsWith("$b/")
     }
 
-    fun normalize(path: String): String {
-        var text = path.trim().replace('\\', '/')
-        if (text.startsWith("//")) {
-            val body = text.removePrefix("//").replace(Regex("/+"), "/")
-            return "//$body".trimEnd('/')
-        }
-        text = text.replace(Regex("/+"), "/")
-        if (text.length >= 2 && text[1] == ':') {
-            text = text[0].uppercase() + text.substring(1)
-        }
-        return text.trimEnd('/')
-    }
+    fun normalize(path: String): String = PathKeys.normalize(path)
 }

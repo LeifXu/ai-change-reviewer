@@ -9,7 +9,7 @@ package dev.local.aichangereviewer.session
 sealed class ReviewResult {
     abstract val applied: Int
 
-    data class Applied(override val applied: Int) : ReviewResult()
+    data class Applied(override val applied: Int, val notice: String? = null) : ReviewResult()
 
     data class Conflict(override val applied: Int, val message: String) : ReviewResult()
 }

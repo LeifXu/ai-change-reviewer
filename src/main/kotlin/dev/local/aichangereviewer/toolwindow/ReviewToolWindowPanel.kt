@@ -334,12 +334,15 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             } else {
                 kickChrome()
             }
-            val empty = snapshot.changes.isEmpty()
+            val empty = snapshot.changes.isEmpty() && snapshot.skipped.isEmpty()
             renderEmpty(snapshot.state, empty)
             showBody(empty)
             listModel.clear()
             for (change in snapshot.changes) {
                 listModel.addElement(fileRow(change))
+            }
+            for (skipped in snapshot.skipped) {
+                listModel.addElement(skippedRow(skipped))
             }
             val index = snapshot.changes.indexOfFirst { it.path == selectedPath }
             val select = when {
@@ -433,6 +436,16 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         val files = last.filesChanged.size
         val fileWord = if (files == 1) "file" else "files"
         return "Last turn · ${ReviewBalloons.sourceLabel(last.source)} · $files $fileWord"
+    }
+
+    private fun skippedRow(skipped: dev.local.aichangereviewer.session.SkippedFile): String {
+        val prefix = project.basePath?.trimEnd('/')?.plus("/")
+        val label = if (prefix != null && skipped.path.startsWith(prefix)) {
+            skipped.path.removePrefix(prefix)
+        } else {
+            skipped.path
+        }
+        return "$label  SKIPPED  ${skipped.reason}"
     }
 
     private fun fileRow(change: FileChange): String {

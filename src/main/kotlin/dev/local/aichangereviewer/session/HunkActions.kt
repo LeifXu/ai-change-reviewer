@@ -5,6 +5,8 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -19,14 +21,18 @@ import java.io.IOException
  *
  * Accept keeps the current file bytes and advances the baseline across that hunk, so the
  * region is no longer a change. Reject writes only that hunk's baseline text back through
- * the Document, inside one undoable command named [REJECT_COMMAND_NAME]. The command does
- * not save, so the file stays modified until the user saves.
+ * the Document, inside one undoable command named [REJECT_COMMAND_NAME], then saves that
+ * document with [FileDocumentManager.saveDocument]. Undo restores the editor text and
+ * leaves the document modified against the saved file.
  *
  * A reject writes nothing unless the live text in the hunk range is still exactly the
  * text the hunk was computed from. Batch actions walk the hunks that were pending when
  * the action started and stop at the first conflict.
  *
- * Rejecting every hunk of a created file clears the document and leaves the file on disk.
+ * Rejecting every hunk of a file created in the session deletes that file through the
+ * VFS when its bytes still equal the text recorded at creation. The deletion runs inside
+ * the same command name. The platform does not undo a VFS delete with that command;
+ * Local History is the recovery path. A later user edit raises a conflict and keeps the file.
  * Rejecting a deleted file recreates it only when the path is empty.
  */
 internal class HunkActions(
@@ -60,6 +66,13 @@ internal class HunkActions(
 
     fun rejectHunk(path: String, hunkId: String): ReviewResult {
         val recorded = model.change(path) ?: return missing(path)
+        if (recorded.kind == ChangeKind.CREATED &&
+            model.hunkIds(path).size == 1 &&
+            model.hunkIds(path).single() == hunkId &&
+            canDeleteCreated(path)
+        ) {
+            return deleteCreated(path)
+        }
         if (recorded.current is FileContent.Absent) {
             val live = liveContent(path)
             if (live !is FileContent.Absent) {
@@ -105,16 +118,56 @@ internal class HunkActions(
         if (failure != null) {
             return conflict(path, failure)
         }
-        return ReviewResult.Applied(1)
+        return ReviewResult.Applied(1, saveAfterReject(document))
     }
 
     fun acceptFile(path: String): ReviewResult = applyAll(model.hunkIds(path)) { id -> acceptHunk(path, id) }
 
-    fun rejectFile(path: String): ReviewResult = applyAll(model.hunkIds(path)) { id -> rejectHunk(path, id) }
+    fun rejectFile(path: String): ReviewResult {
+        val change = model.change(path) ?: return missing(path)
+        if (change.kind == ChangeKind.CREATED) {
+            if (!canDeleteCreated(path)) {
+                return conflict(path, CREATED_DIVERGED)
+            }
+            return deleteCreated(path)
+        }
+        return applyAll(model.hunkIds(path)) { id -> rejectHunk(path, id) }
+    }
 
     fun acceptSession(): ReviewResult = applyPlan(model.pendingPlan()) { path, id -> acceptHunk(path, id) }
 
-    fun rejectSession(): ReviewResult = applyPlan(model.pendingPlan()) { path, id -> rejectHunk(path, id) }
+    fun rejectSession(): ReviewResult {
+        var applied = 0
+        var notice: String? = null
+        val handledCreated = HashSet<String>()
+        for ((path, id) in model.pendingPlan()) {
+            val change = model.change(path) ?: continue
+            if (change.kind == ChangeKind.CREATED) {
+                if (path in handledCreated) {
+                    continue
+                }
+                handledCreated.add(path)
+                if (!canDeleteCreated(path)) {
+                    return stop(applied, conflict(path, CREATED_DIVERGED).message)
+                }
+                when (val result = deleteCreated(path)) {
+                    is ReviewResult.Applied -> applied += result.applied
+                    is ReviewResult.Conflict -> return stop(applied, result.message)
+                }
+                continue
+            }
+            when (val result = rejectHunk(path, id)) {
+                is ReviewResult.Applied -> {
+                    applied += result.applied
+                    if (result.notice != null) {
+                        notice = result.notice
+                    }
+                }
+                is ReviewResult.Conflict -> return stop(applied, result.message)
+            }
+        }
+        return ReviewResult.Applied(applied, notice)
+    }
 
     private fun restoreDeleted(path: String, hunkId: String, located: Located): ReviewResult {
         val text = located.hunk.baselineText
@@ -158,7 +211,88 @@ internal class HunkActions(
         if (failure != null) {
             return conflict(path, failure)
         }
-        return ReviewResult.Applied(1)
+        val revived = SessionFiles.find(path)
+        val document = revived?.let { readDocument(it) }
+        val notice = if (document == null) null else saveAfterReject(document)
+        return ReviewResult.Applied(1, notice)
+    }
+
+    private fun deleteCreated(path: String): ReviewResult {
+        val change = model.change(path) ?: return missing(path)
+        if (!canDeleteCreated(path)) {
+            return conflict(path, CREATED_DIVERGED)
+        }
+        val file = SessionFiles.find(path)
+            ?: return conflict(path, "The file is missing. Nothing was changed.")
+        if (file.isDirectory) {
+            return conflict(path, "Directories are not deleted.")
+        }
+        val snapshot = model.createdSnapshot(path) ?: return conflict(path, CREATED_DIVERGED)
+        val ids = model.hunkIds(path)
+        var aborted: String? = null
+        model.markReviewed(path, ids, HunkStatus.REJECTED)
+        WriteCommandAction.runWriteCommandAction(project, REJECT_COMMAND_NAME, null, Runnable {
+            val current = SessionFiles.find(path)
+            if (current == null || !current.isValid || current.isDirectory) {
+                aborted = "The file is missing. Nothing was changed."
+                return@Runnable
+            }
+            val document = FileDocumentManager.getInstance().getDocument(current)
+            val text = document?.text ?: try {
+                VfsUtilCore.loadText(current)
+            } catch (_: IOException) {
+                null
+            }
+            if (text != snapshot) {
+                aborted = CREATED_DIVERGED
+                return@Runnable
+            }
+            FileEditorManager.getInstance(project).closeFile(current)
+            try {
+                current.delete(project)
+            } catch (cancelled: ProcessCanceledException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                aborted = "The file could not be deleted. ${failure.message ?: "Nothing was changed."}"
+            }
+        })
+        if (aborted != null) {
+            ids.forEach { model.unmarkReviewed(path, it) }
+            return conflict(path, aborted!!)
+        }
+        model.syncContent(path, FileContent.Absent, System.currentTimeMillis())
+        if (change.hunks.isEmpty() && ids.isEmpty()) {
+            return ReviewResult.Applied(1)
+        }
+        return ReviewResult.Applied(ids.size.coerceAtLeast(1))
+    }
+
+    private fun canDeleteCreated(path: String): Boolean {
+        val change = model.change(path) ?: return false
+        if (change.kind != ChangeKind.CREATED || change.baseline !is FileContent.Absent) {
+            return false
+        }
+        if (model.wasUserEdited(path)) {
+            return false
+        }
+        val snapshot = model.createdSnapshot(path) ?: return false
+        if (change.current.textOrEmpty() != snapshot) {
+            return false
+        }
+        return liveContent(path).textOrEmpty() == snapshot
+    }
+
+    private fun saveAfterReject(document: Document): String? {
+        return try {
+            val manager = FileDocumentManager.getInstance()
+            manager.saveDocument(document)
+            if (manager.isDocumentUnsaved(document)) SAVE_FAILED else null
+        } catch (cancelled: ProcessCanceledException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val detail = failure.message?.take(160)?.trim().orEmpty()
+            if (detail.isEmpty()) SAVE_FAILED else "$SAVE_FAILED $detail"
+        }
     }
 
     private fun applyAll(ids: List<String>, action: (String) -> ReviewResult): ReviewResult {
@@ -306,5 +440,9 @@ internal class HunkActions(
             "The text in this region no longer matches the detected change. Nothing was changed."
         private const val PATH_OCCUPIED =
             "The path is not free, so the deleted file was not restored. Nothing was changed."
+        private const val CREATED_DIVERGED =
+            "The file was edited after it was created, so it was not deleted."
+        private const val SAVE_FAILED =
+            "Rejected in the editor, but the file could not be saved. The editor still has the rejected text."
     }
 }

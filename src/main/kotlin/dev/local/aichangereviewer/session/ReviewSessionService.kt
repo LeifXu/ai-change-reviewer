@@ -1,8 +1,10 @@
 package dev.local.aichangereviewer.session
 
+import com.intellij.ide.IdeEventQueue
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
@@ -32,7 +34,11 @@ class ReviewSessionService(private val project: Project) : Disposable {
     private val epoch = AtomicInteger()
     private val publishGeneration = AtomicInteger()
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
-    private val model = ChangeModel(lock) { stateRef.get() == CaptureState.CAPTURING }
+    private val model = ChangeModel(
+        lock = lock,
+        isCapturing = { stateRef.get() == CaptureState.CAPTURING },
+        onAsyncUpdate = { schedulePublish() },
+    )
     private val review = HunkActions(project, model)
     private val filter = ChangeFilter(project) { maxFileBytes }
 
@@ -71,8 +77,42 @@ class ReviewSessionService(private val project: Project) : Disposable {
     @Volatile
     var externalRefreshIntervalMillis: Long = DEFAULT_EXTERNAL_REFRESH_INTERVAL_MILLIS
 
+    var asyncDiffMinChars: Int
+        get() = model.asyncDiffMinChars
+        set(value) {
+            model.asyncDiffMinChars = value
+        }
+
     val externalRefreshActive: Boolean
         get() = externalRefresh?.active == true
+
+    val externalRefreshCount: Int
+        get() = externalRefresh?.completedRefreshes ?: 0
+
+    val lastExternalRefreshMillis: Long
+        get() = externalRefresh?.lastDurationMillis ?: 0L
+
+    val skippedExternalRefreshes: Int
+        get() = externalRefresh?.skippedRefreshes ?: 0
+
+    val skipped: List<SkippedFile>
+        get() = model.skipped()
+
+    fun requestExternalRefresh() {
+        externalRefresh?.refreshNow(rotate = false)
+    }
+
+    fun awaitAsyncDiffs(timeoutMillis: Long = 5_000): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        val application = ApplicationManager.getApplication()
+        while (model.pendingDiffs() > 0 && System.currentTimeMillis() < deadline) {
+            if (application.isDispatchThread) {
+                IdeEventQueue.getInstance().flushQueue()
+            }
+            Thread.sleep(15)
+        }
+        return model.pendingDiffs() == 0
+    }
 
     val state: CaptureState
         get() = stateRef.get()
@@ -223,6 +263,7 @@ class ReviewSessionService(private val project: Project) : Disposable {
                 startedAt = session?.startedAt,
                 changes = model.copyChanges(),
                 progress = model.progress(),
+                skipped = model.skipped(),
             )
         }
     }
@@ -278,8 +319,9 @@ class ReviewSessionService(private val project: Project) : Disposable {
     }
 
     private fun finishReview(result: ReviewResult): ReviewResult {
-        if (result is ReviewResult.Conflict) {
-            notifyConflict(result.message)
+        when (result) {
+            is ReviewResult.Conflict -> notifyConflict(result.message)
+            is ReviewResult.Applied -> result.notice?.let { notifyConflict(it) }
         }
         publishSnapshot()
         return result

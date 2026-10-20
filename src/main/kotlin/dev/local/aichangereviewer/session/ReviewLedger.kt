@@ -50,6 +50,10 @@ internal class ReviewLedger {
         completed.remove(path)
     }
 
+    fun force(path: String, id: String, status: HunkStatus) {
+        completed.getOrPut(path) { LinkedHashMap() }[id] = status
+    }
+
     fun unmark(path: String, id: String) {
         val statuses = completed[path] ?: return
         statuses.remove(id)

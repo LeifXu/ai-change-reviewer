@@ -13,6 +13,18 @@ import com.intellij.openapi.vfs.VirtualFileManager
  */
 internal object SessionFiles {
     fun find(path: String): VirtualFile? {
+        val normalized = PathKeys.normalize(path)
+        findExact(normalized)?.let { return it }
+        if (normalized != path) {
+            findExact(path)?.let { return it }
+        }
+        if (com.intellij.openapi.util.SystemInfo.isWindows) {
+            findCaseInsensitive(normalized)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findExact(path: String): VirtualFile? {
         LocalFileSystem.getInstance().findFileByPath(path)?.let { return it }
         val manager = VirtualFileManager.getInstance()
         if (path.contains("://")) {
@@ -21,5 +33,20 @@ internal object SessionFiles {
         manager.findFileByUrl("temp://$path")?.let { return it }
         manager.findFileByUrl("file://$path")?.let { return it }
         return null
+    }
+
+    private fun findCaseInsensitive(path: String): VirtualFile? {
+        val fileSystem = LocalFileSystem.getInstance()
+        val direct = fileSystem.findFileByPath(path)
+        if (direct != null) {
+            return direct
+        }
+        val parentPath = path.substringBeforeLast('/', "")
+        val name = path.substringAfterLast('/')
+        if (parentPath.isEmpty() || name.isEmpty()) {
+            return null
+        }
+        val parent = fileSystem.findFileByPath(parentPath) ?: findCaseInsensitive(parentPath) ?: return null
+        return parent.children.firstOrNull { PathKeys.equivalent(it.name, name, caseInsensitive = true) }
     }
 }

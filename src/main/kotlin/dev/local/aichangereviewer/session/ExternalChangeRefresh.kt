@@ -44,6 +44,23 @@ internal class ExternalChangeRefresh(
     private var watchedPaths: Set<String> = emptySet()
     private var task: ScheduledFuture<*>? = null
     private var stopped = false
+    private var rotateCursor = 0
+
+    @Volatile
+    var completedRefreshes: Int = 0
+        private set
+
+    @Volatile
+    var skippedRefreshes: Int = 0
+        private set
+
+    @Volatile
+    var lastDurationMillis: Long = 0L
+        private set
+
+    @Volatile
+    var lastRootCount: Int = 0
+        private set
 
     val active: Boolean
         get() = !stopped
@@ -59,7 +76,7 @@ internal class ExternalChangeRefresh(
                 object : ApplicationActivationListener {
                     override fun applicationActivated(ideFrame: IdeFrame) {
                         if (ideFrame.project == project) {
-                            refreshNow()
+                            refreshNow(rotate = false)
                         }
                     }
                 },
@@ -69,7 +86,7 @@ internal class ExternalChangeRefresh(
             task = scheduler.scheduleWithFixedDelay(
                 {
                     if (!stopped && isCapturing() && !project.isDisposed) {
-                        refreshNow()
+                        refreshNow(rotate = true)
                     }
                 },
                 delay,
@@ -98,37 +115,64 @@ internal class ExternalChangeRefresh(
         log.info("External refresh for '${project.name}' stopped")
     }
 
-    fun refreshNow() {
+    fun refreshNow(rotate: Boolean = false) {
         if (stopped || !isCapturing() || project.isDisposed) {
+            skippedRefreshes++
             return
         }
         if (!refreshInFlight.compareAndSet(false, true)) {
+            skippedRefreshes++
             return
         }
         val roots = try {
             contentRoots()
         } catch (failure: RuntimeException) {
             refreshInFlight.set(false)
+            skippedRefreshes++
             log.debug("External refresh skipped for '${project.name}'", failure)
             return
         }
         if (roots.isEmpty()) {
             refreshInFlight.set(false)
+            skippedRefreshes++
             return
         }
+        val targets = selectRoots(roots, rotate)
         ensureWatched(roots)
+        val started = System.nanoTime()
         try {
-            // Async and limited to content roots. Children are marked dirty so an append,
-            // which does not change the directory mtime, is still re-stated.
-            VfsUtil.markDirty(true, true, *roots.toTypedArray())
-            RefreshQueue.getInstance().refresh(true, true, { refreshInFlight.set(false) }, roots)
+            // Async and limited to content roots. A periodic tick visits one root so a
+            // large multi-root project is not fully marked dirty every interval.
+            // Activation and an explicit request still refresh every root. Children are
+            // marked dirty so an append, which does not change the directory mtime, is
+            // still re-stated.
+            VfsUtil.markDirty(true, true, *targets.toTypedArray())
+            RefreshQueue.getInstance().refresh(true, true, {
+                lastDurationMillis = (System.nanoTime() - started) / 1_000_000L
+                lastRootCount = targets.size
+                completedRefreshes++
+                refreshInFlight.set(false)
+                log.debug(
+                    "External refresh of ${targets.size} root(s) for '${project.name}' took ${lastDurationMillis}ms",
+                )
+            }, targets)
         } catch (cancelled: ProcessCanceledException) {
             refreshInFlight.set(false)
             throw cancelled
         } catch (failure: RuntimeException) {
             refreshInFlight.set(false)
+            skippedRefreshes++
             log.debug("External refresh failed for '${project.name}'", failure)
         }
+    }
+
+    private fun selectRoots(roots: List<VirtualFile>, rotate: Boolean): List<VirtualFile> {
+        if (!rotate || roots.size <= 1) {
+            return roots
+        }
+        val index = rotateCursor % roots.size
+        rotateCursor = index + 1
+        return listOf(roots[index])
     }
 
     private fun ensureWatched(roots: List<VirtualFile>) {
