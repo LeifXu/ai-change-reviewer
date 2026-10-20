@@ -162,7 +162,12 @@ class M5CasesTest : BasePlatformTestCase() {
         val document = document(file)
         WriteCommandAction.runWriteCommandAction(project) { document.setText("ONE\n") }
         WriteCommandAction.runWriteCommandAction(project) { document.setText("TWO\n") }
-        assertTrue(service().awaitAsyncDiffs())
+        val deadline = System.currentTimeMillis() + 5_000
+        while (service().pendingAsyncDiffs > 0 && System.currentTimeMillis() < deadline) {
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            Thread.sleep(15)
+        }
+        assertEquals(0, service().pendingAsyncDiffs)
         val hunks = changeEnding("async.txt").hunks
         assertTrue(hunks.isNotEmpty())
         assertTrue(hunks.any { it.currentText.contains("TWO") })
@@ -203,10 +208,13 @@ class M5CasesTest : BasePlatformTestCase() {
         assertTrue(service().acceptHunk(existing.path, alpha.id) is ReviewResult.Applied)
         val rejectedHunk = service().rejectHunk(existing.path, beta.id)
         assertTrue(rejectedHunk is ReviewResult.Applied)
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
         val saved = File(existing.path).readText()
-        assertTrue(saved.contains("ALPHA"))
-        assertTrue(saved.contains("beta"))
-        assertFalse(saved.contains("BETA"))
+        val editorText = document(existing).text
+        assertTrue(
+            "doc='$editorText' disk='$saved' notice=${(rejectedHunk as ReviewResult.Applied).notice}",
+            saved.contains("ALPHA") && saved.contains("beta") && !saved.contains("BETA"),
+        )
 
         val rejected = service().rejectFile(created.path)
         assertTrue(rejected is ReviewResult.Applied)

@@ -2,6 +2,7 @@ package dev.local.aichangereviewer.session
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -285,7 +286,12 @@ internal class HunkActions(
     private fun saveAfterReject(document: Document): String? {
         return try {
             val manager = FileDocumentManager.getInstance()
-            manager.saveDocument(document)
+            if (!manager.isDocumentUnsaved(document)) {
+                return null
+            }
+            WriteAction.run<Exception> {
+                manager.saveDocument(document)
+            }
             if (manager.isDocumentUnsaved(document)) SAVE_FAILED else null
         } catch (cancelled: ProcessCanceledException) {
             throw cancelled

@@ -1,10 +1,8 @@
 package dev.local.aichangereviewer.session
 
-import com.intellij.ide.IdeEventQueue
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
@@ -98,20 +96,11 @@ class ReviewSessionService(private val project: Project) : Disposable {
     val skipped: List<SkippedFile>
         get() = model.skipped()
 
+    val pendingAsyncDiffs: Int
+        get() = model.pendingDiffs()
+
     fun requestExternalRefresh() {
         externalRefresh?.refreshNow(rotate = false)
-    }
-
-    fun awaitAsyncDiffs(timeoutMillis: Long = 5_000): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMillis
-        val application = ApplicationManager.getApplication()
-        while (model.pendingDiffs() > 0 && System.currentTimeMillis() < deadline) {
-            if (application.isDispatchThread) {
-                IdeEventQueue.getInstance().flushQueue()
-            }
-            Thread.sleep(15)
-        }
-        return model.pendingDiffs() == 0
     }
 
     val state: CaptureState
