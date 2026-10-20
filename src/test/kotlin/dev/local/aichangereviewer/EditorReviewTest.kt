@@ -143,8 +143,13 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(255, greenAttributes.backgroundColor.alpha)
         val full = ReviewColors.modifiedBackground(modifiedEditor)
         val page = modifiedEditor.colorsScheme.defaultBackground
-        assertFalse(greenAttributes.backgroundColor.rgb == full.rgb)
-        assertTrue(kotlin.math.abs(greenAttributes.backgroundColor.red - page.red) < kotlin.math.abs(full.red - page.red) + 1)
+        val tint = greenAttributes.backgroundColor
+        fun channelDistance(left: java.awt.Color, right: java.awt.Color): Int {
+            return kotlin.math.abs(left.red - right.red) +
+                kotlin.math.abs(left.green - right.green) +
+                kotlin.math.abs(left.blue - right.blue)
+        }
+        assertTrue(channelDistance(tint, page) < channelDistance(full, page))
         assertEquals(
             ReviewColors.modifiedGutter(modifiedEditor).rgb,
             modifiedGreen.getErrorStripeMarkColor(modifiedEditor.colorsScheme)!!.rgb,
