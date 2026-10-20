@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前里程碑：**M3**。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。
+当前里程碑：**M4**（0.5.0）。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -51,6 +51,11 @@
 - 上一个 / 下一个按文件路径和偏移排序，能跨文件，进度文案是 `Review 当前/pending 总数`
 - 全部审阅动作都已注册；光标处接受 / 拒绝作用在正确的 hunk 上，并沿用冲突检查；没有会话时这些动作禁用；默认快捷键与上表一致
 - Reject 不保存。磁盘上仍是拒绝前的内容时，Document 变为未保存，编辑器条显示 `not saved`
+- 回合 JSON：合法的 Codex `agent-turn-complete`（含多余字段）能解析；畸形 JSON、缺 `cwd`、`cwd` 不是字符串、空白 `cwd`、过大正文会被拒绝
+- WSL 路径：`/mnt/c/...` 变成 `C:\...`，已知发行版下的 Linux 路径变成 `\\wsl$\<发行版>\...`
+- 工作目录匹配：Windows 上忽略大小写并统一分隔符；`C:/Work/App` 不会匹配 `C:/Work/App2`
+- 捕获进行中的回合会记到该会话的回合列表并出气球；没有捕获时不创建会话、不编造基线，文案含 `capture wasn't running`
+- 短时间内的多条外部变更合并成一条气球；IDE 里打字不会触发外部变更通知；关掉该通知或自动开始捕获的默认值可测
 
 ### 启动沙箱 IDE
 
@@ -158,7 +163,7 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 ./gradlew buildPlugin
 ```
 
-zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.4.0.zip`。
+zip 位于 `build/distributions/`，当前文件名是 `ai-change-reviewer-0.5.0.zip`。
 
 结构检查：
 
@@ -168,6 +173,81 @@ zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.4.0.zi
 ```
 
 `verifyPlugin` 会下载 Plugin Verifier，并按兼容范围检查插件。本插件只给本机安装，不需要签名，也不要执行 `publishPlugin`。
+
+## 外部回合（M4）
+
+外部工具改完文件之后，向 IDE 已有的内置 HTTP 服务发一条 POST，告诉插件“工作目录 X 里的一轮结束了”。插件自己不改 `~/.codex/config.toml`。下面的 `notify` 行要你自己加。
+
+选回环 HTTP，而不是在 `.idea` 里放一个由 VFS 监视的投递文件：平台的 `BuiltInServerManager` 已经只绑在 `127.0.0.1`，Linux 上用 curl 就能打到；WSL2 的回环和 Windows 不是同一个网络命名空间，POSIX 脚本发现自己在 WSL 里就 `exec powershell.exe`，由 Windows 侧脚本向 Windows 的 `127.0.0.1` 发送。这样不用改 WSL 的网络模式，也不在非回环网卡上监听。投递文件在 WSL 和 Windows IDE 之间还要共享 IDE 的 system 目录，更容易漏掉一次写入。
+
+### 入口
+
+- 路径：`POST /ai-change-reviewer/turn`
+- 只接受回环对端。非回环是 403，并且先于令牌检查。
+- 请求头 `X-AI-Change-Reviewer-Token` 必须等于 IDE system 目录里的令牌。错误令牌是 401。空令牌一律拒绝。
+- 正文是 JSON 对象。必填 `cwd`（非空字符串）。可选 `session_id` / `session-id` / `thread_id` / `thread-id`、`turn_id` / `turn-id`、`source`、`summary` / `last-assistant-message`、`wsl_distro` / `wsl-distro`。未知字段忽略。畸形 JSON、缺 `cwd`、正文超过 100 万字符都是 400。
+- `type` 为 `agent-turn-complete` 或未写 `source` 时，来源按 `codex`。其它 `type` 且没有 `source` 时，用来源字符串本身。
+- 令牌和端口写在 `<IDE system 目录>/ai-change-reviewer/endpoint.json`（`port`、`token`、`path`）。令牌是 32 字节随机数的十六进制，重启后复用。POSIX 上文件权限是属主读写。日志不打印令牌。
+- 没有打开的项目对上 `cwd` 时返回 404。对上了且正在捕获返回 200 `ok`。对上了但没在捕获返回 200 `no-baseline`，并且不创建会话。
+
+`cwd` 先按原样，再按 Windows 形式尝试：`/mnt/c/...` 变成 `C:\...`；载荷里带了 `wsl_distro` 时，其它绝对 Linux 路径变成 `\\wsl$\<发行版>\...`。没有发行版名时，`/tmp/app` 保持原样，避免在 Linux IDE 上把本机路径改写掉。匹配打开项目的 base path 或内容根，或者它们下面的目录。分隔符会先归一。只有 Windows 上忽略大小写。`C:/Work/App` 不会匹配 `C:/Work/App2`。多个项目都匹配时，用路径更长的那个。
+
+### 基线规则
+
+完成通知不是开始。
+
+- 该项目已经在捕获：把这一轮记到会话上（时间、来源、`session_id`、`turn_id`、摘要、自上一轮以来 `lastChangedAt` 更新过的文件、这些文件上仍 pending 的 hunk 数）。工具窗口多一行 `Turns: N`。气球文案类似 `Codex turn finished: 3 files, 7 changes to review`。动作是 **Review**（打开工具窗口并打开第一个 pending hunk）和 **Dismiss**。
+- 没有在捕获：不编造基线，不调用 Start capture。气球文案是 `Codex: can't review precisely, capture wasn't running.` 动作是 **Start capture** 和 **Dismiss**。Start capture 只开始之后的捕获，不会把已经写完的文件补成可精确审阅的变更。
+- **没有** “Review against Git HEAD”。那会是第二条基线和另一套 diff，这一版明确不做。
+
+### 其它通知
+
+- 通知组沿用 `plugin.xml` 里的 `AI Change Reviewer`（`BALLOON`）。
+- 同一个项目在约 800 毫秒内的多次文件变化或回合，更新这一条气球，不往上叠。
+- 捕获期间，VFS 刷新带来的外部变更（没有回合信号也可以）会防抖通知：`External changes detected: N files`。IDE 里打字和保存不是 refresh，不会触发这条。
+- 项目设置 **Settings | AI Change Reviewer**：
+  - “Auto-start capture when the project opens”，默认关。
+  - “Notify when external changes are detected during capture”，默认开。
+
+### Codex 脚本
+
+仓库 `scripts/` 里有三份，构建时也会放进插件 zip 的 `scripts/`：
+
+| 文件 | 用途 |
+| --- | --- |
+| `notify-codex.ps1` | Windows 本机，或由 WSL 通过 `powershell.exe` 调用。把 `/mnt/<盘>/...` 转成 `X:\...`，把其它绝对 Linux 路径转成 `\\wsl$\<发行版>\...`（发行版取 `WSL_DISTRO_NAME`），再 POST 到 `127.0.0.1`。 |
+| `notify-codex.sh` | Linux / macOS IDE，以及 WSL 里的 Codex。在 WSL 中交给上面的 ps1。否则用 python3 补上 `cwd` 和 `source`，再用 curl POST。 |
+| `notify-codex.cmd` | 转给同目录的 ps1。Codex 的 JSON 含空格，更稳妥的是下面的 `powershell.exe -File` 行，而不是 `%*`。 |
+
+你自己把下面一行加进 `~/.codex/config.toml`（把路径换成脚本的真实路径）。插件不会写这个文件。
+
+Windows 上的 Codex，IDE 也在 Windows：
+
+```toml
+notify = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\path\\to\\notify-codex.ps1"]
+```
+
+WSL 里的 Codex，IDE 在 Windows（脚本发现 WSL 后调用 `powershell.exe`，不改 WSL 网络）：
+
+```toml
+notify = ["/path/to/notify-codex.sh"]
+```
+
+Linux 上的 Codex 和 IDE：
+
+```toml
+notify = ["/path/to/notify-codex.sh"]
+```
+
+需要 `python3` 和 `curl`。沙箱 IDE 的 system 目录不在 `~/.cache/JetBrains` 下时，先设：
+
+```bash
+export AI_CHANGE_REVIEWER_ENDPOINT="/path/to/system/ai-change-reviewer/endpoint.json"
+```
+
+Windows 上脚本默认在 `%LOCALAPPDATA%\JetBrains` 和 `%USERPROFILE%\.cache\JetBrains` 里找 `endpoint.json`。找不到就设置同一个环境变量，指向 IDE 写出来的那个文件。
+
+本环境没有 Windows，也没有 WSL，所以这两条路径只做了 Kotlin 路径转换测试，以及脚本静态检查。装到你自己的机器之后，按文末报告里的步骤再跑一遍。
 
 ## 在 Windows 的 GoLand 中安装
 
@@ -186,6 +266,6 @@ zip 位于 `build/distributions/`，文件名类似 `ai-change-reviewer-0.4.0.zi
 - **M0** 可运行的插件工程与测试入口：工具窗口、捕获会话状态、Start / Stop 动作。
 - **M1** 文件快照与变更检测：Document / VFS 监听、排除规则、防抖、去重。基线包含捕获开始前已经存在的未提交改动。
 - **M2** Diff 与按 hunk 审阅：行级 hunk、稳定 id、接受 / 拒绝、冲突时不写文件、工具窗口进度。
-- **M3** 编辑器 UI：新增为绿色、删除为红色 inlay；行内接受或拒绝；上一个 / 下一个（Alt+Page Up / Alt+Page Down）。（当前）
-- **M4** 接入 Codex CLI 的 `agent-turn-complete` 通知（Windows 本机与 WSL）。完成通知不是开始基线。
+- **M3** 编辑器 UI：新增为绿色、删除为红色 inlay；行内接受或拒绝；上一个 / 下一个（Alt+Page Up / Alt+Page Down）。
+- **M4** 外部回合信号：回环 HTTP 入口、Codex notify 脚本、按工作目录关联到已打开的项目。完成通知不是开始基线。（当前）
 - **M5** 冲突处理、自动化测试与稳定性。

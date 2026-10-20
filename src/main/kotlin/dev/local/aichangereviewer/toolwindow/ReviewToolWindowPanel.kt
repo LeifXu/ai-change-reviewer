@@ -15,6 +15,7 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.editor.EditorReviewHost
+import dev.local.aichangereviewer.external.AgentTurnLog
 import dev.local.aichangereviewer.editor.ReviewDiff
 import dev.local.aichangereviewer.session.CaptureStateListener
 import dev.local.aichangereviewer.session.FileChange
@@ -50,6 +51,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val sessionLabel = JBLabel()
     private val changeCountLabel = JBLabel()
     private val progressLabel = JBLabel()
+    private val turnsLabel = JBLabel()
     private val listModel = DefaultListModel<String>()
     private val changeList = JBList(listModel)
     private val hunkModel = DefaultListModel<String>()
@@ -87,6 +89,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     internal val progressText: String
         get() = progressLabel.text
 
+    internal val turnsText: String
+        get() = turnsLabel.text
+
     internal val changeRows: List<String>
         get() = List(listModel.size()) { index -> listModel.getElementAt(index) }
 
@@ -115,6 +120,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             add(sessionLabel)
             add(changeCountLabel)
             add(progressLabel)
+            add(turnsLabel)
         }
         reviewActionPanel.add(acceptButton)
         reviewActionPanel.add(rejectButton)
@@ -271,6 +277,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             sessionLabel.text = "Session: ${snapshot.sessionId ?: "(none)"}"
             changeCountLabel.text = "Changes: ${snapshot.changes.size}"
             progressLabel.text = snapshot.progress.label()
+            turnsLabel.text = turnsLine(snapshot.sessionId)
             listModel.clear()
             for (change in snapshot.changes) {
                 listModel.addElement(fileRow(change))
@@ -339,6 +346,17 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         acceptSessionButton.isEnabled = sessionPending
         rejectSessionButton.isEnabled = sessionPending
         diffButton.isEnabled = change != null
+    }
+
+    private fun turnsLine(sessionId: String?): String {
+        val turns = project.service<AgentTurnLog>().turns(sessionId)
+        if (turns.isEmpty()) {
+            return "Turns: 0"
+        }
+        val last = turns.last()
+        val files = last.filesChanged.size
+        val fileWord = if (files == 1) "file" else "files"
+        return "Turns: ${turns.size}  last ${last.source} $files $fileWord"
     }
 
     private fun fileRow(change: FileChange): String {
