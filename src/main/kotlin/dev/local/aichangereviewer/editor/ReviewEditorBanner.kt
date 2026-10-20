@@ -44,8 +44,11 @@ import javax.swing.Timer
  * [com.intellij.openapi.editor.toolbar.floating.FloatingToolbarProvider] is
  * `@ApiStatus.Experimental` and the platform paints its own action bar, so it
  * cannot carry this capsule (progress text, radius 12, hairline, shadow).
- * The capsule is a non-focusable child of the nearest public [JLayeredPane]
- * above the editor component. It does not take an editor-notification row.
+ * The capsule sits on the editor's public [JLayeredPane]. That pane's layout
+ * parks unknown children in the top corner and would shrink the scrollbar by
+ * their preferred height, so the host reports a zero preferred size and then
+ * pins itself over the editor. The capsule is placed at the bottom center.
+ * It does not take an editor-notification row.
  */
 object ReviewEditorBannerProvider {
     const val PROGRESS_NAME: String = "ai.change.reviewer.progress"
@@ -117,23 +120,25 @@ internal object ReviewToolbarHost {
 
     private fun install(project: Project, editor: Editor, path: String, parent: Disposable): ReviewFloatingToolbar {
         val bar = ReviewFloatingToolbar(project, path, "0/0", unsaved = false, enabled = true)
-        val installed = InstalledToolbar(bar)
+        val overlay = ReviewToolbarOverlay(editor, bar)
+        val installed = InstalledToolbar(bar, overlay)
         editor.putUserData(KEY, installed)
         val anchor = editor.component
         val mover = object : ComponentAdapter() {
-            override fun componentResized(event: ComponentEvent) = place(editor, bar)
-            override fun componentMoved(event: ComponentEvent) = place(editor, bar)
+            override fun componentResized(event: ComponentEvent) = overlay.relayout()
+            override fun componentMoved(event: ComponentEvent) = overlay.relayout()
         }
         val hierarchy = HierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
-                attachLayer(editor, bar)
-                place(editor, bar)
+                attachLayer(editor, overlay, bar)
+                overlay.relayout()
             }
         }
-        val visible = VisibleAreaListener { _: VisibleAreaEvent -> place(editor, bar) }
+        val visible = VisibleAreaListener { _: VisibleAreaEvent -> overlay.relayout() }
         val caret = object : CaretListener {
             override fun caretPositionChanged(event: CaretEvent) {
                 bar.refreshFromCaret(project, editor)
+                overlay.relayout()
             }
         }
         anchor.addComponentListener(mover)
@@ -145,35 +150,44 @@ internal object ReviewToolbarHost {
         installed.visible = visible
         installed.caret = caret
         Disposer.register(parent) { detach(editor, installed) }
-        attachLayer(editor, bar)
-        place(editor, bar)
+        attachLayer(editor, overlay, bar)
+        overlay.relayout()
         return bar
     }
 
-    private fun attachLayer(editor: Editor, bar: ReviewFloatingToolbar) {
-        if (bar.parent != null || editor.isDisposed) {
+    private fun attachLayer(editor: Editor, overlay: ReviewToolbarOverlay, bar: ReviewFloatingToolbar) {
+        if (overlay.parent != null || editor.isDisposed) {
             return
         }
-        val layered = SwingUtilities.getAncestorOfClass(JLayeredPane::class.java, editor.component) as? JLayeredPane
-            ?: return
-        layered.add(bar, Integer.valueOf(JLayeredPane.PALETTE_LAYER))
+        val layered = editorLayer(editor.component) ?: return
+        // add(Component, Int) is an index, not a layer. Set the layer first.
+        layered.setLayer(overlay, JLayeredPane.PALETTE_LAYER)
+        layered.add(overlay)
         bar.reveal()
     }
 
-    private fun place(editor: Editor, bar: ReviewFloatingToolbar) {
-        val layered = bar.parent as? JLayeredPane ?: return
-        if (editor.isDisposed) {
-            return
+    /**
+     * The editor component is a panel whose layered pane is a child, not an
+     * ancestor. Search children first so the capsule is parented to that pane.
+     */
+    private fun editorLayer(component: java.awt.Component): JLayeredPane? {
+        if (component is JLayeredPane) {
+            return component
         }
-        val anchor = editor.component
-        val bounds = SwingUtilities.convertRectangle(anchor.parent, anchor.bounds, layered)
-        val size = bar.preferredSize
-        val margin = JBUI.scale(ReviewTheme.SPACE_LG)
-        val x = bounds.x + (bounds.width - size.width) / 2
-        val y = bounds.y + bounds.height - size.height - margin
-        bar.setBounds(x.coerceAtLeast(bounds.x), y.coerceAtLeast(bounds.y), size.width, size.height)
-        layered.revalidate()
-        bar.repaint()
+        val pending = ArrayDeque<java.awt.Component>()
+        pending.add(component)
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (current is JLayeredPane) {
+                return current
+            }
+            if (current is java.awt.Container) {
+                for (child in current.components) {
+                    pending.add(child)
+                }
+            }
+        }
+        return SwingUtilities.getAncestorOfClass(JLayeredPane::class.java, component) as? JLayeredPane
     }
 
     private fun detach(editor: Editor, installed: InstalledToolbar) {
@@ -189,17 +203,87 @@ internal object ReviewToolbarHost {
             installed.caret?.let { editor.caretModel.removeCaretListener(it) }
         }
         installed.bar.stopMotion()
-        val parent = installed.bar.parent
-        parent?.remove(installed.bar)
+        val parent = installed.overlay.parent
+        parent?.remove(installed.overlay)
         parent?.repaint()
     }
 
-    private class InstalledToolbar(val bar: ReviewFloatingToolbar) {
+    private class InstalledToolbar(
+        val bar: ReviewFloatingToolbar,
+        val overlay: ReviewToolbarOverlay,
+    ) {
         var mover: ComponentAdapter? = null
         var hierarchy: HierarchyListener? = null
         var visible: VisibleAreaListener? = null
         var caret: CaretListener? = null
     }
+}
+
+/**
+ * Transparent host over one editor.
+ *
+ * Preferred size stays empty so the editor layered pane does not shorten the
+ * scrollbar. After that pane lays this host out, [pin] covers the editor and
+ * puts the capsule on the bottom center. Hits land only on the capsule.
+ */
+internal class ReviewToolbarOverlay(
+    private val editor: Editor,
+    private val bar: ReviewFloatingToolbar,
+) : JComponent() {
+    private var pinning = false
+
+    init {
+        isOpaque = false
+        layout = null
+        isFocusable = false
+        add(bar)
+        addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) = pin()
+            override fun componentMoved(event: ComponentEvent) = pin()
+        })
+    }
+
+    override fun getPreferredSize(): Dimension = Dimension(0, 0)
+
+    override fun getMinimumSize(): Dimension = Dimension(0, 0)
+
+    fun relayout() {
+        pin()
+    }
+
+    override fun doLayout() {
+        placeBar()
+    }
+
+    private fun pin() {
+        if (pinning || editor.isDisposed || !isDisplayable) {
+            return
+        }
+        val host = parent ?: return
+        pinning = true
+        try {
+            if (x != 0 || y != 0 || width != host.width || height != host.height) {
+                setBounds(0, 0, host.width, host.height)
+            }
+            placeBar()
+        } finally {
+            pinning = false
+        }
+    }
+
+    private fun placeBar() {
+        if (width <= 0 || height <= 0) {
+            return
+        }
+        val size = bar.preferredSize
+        val margin = JBUI.scale(ReviewTheme.SPACE_LG)
+        val x = (width - size.width) / 2
+        val y = height - size.height - margin
+        bar.setBounds(x.coerceAtLeast(0), y.coerceAtLeast(0), size.width, size.height)
+        repaint()
+    }
+
+    override fun contains(x: Int, y: Int): Boolean = bar.bounds.contains(x, y)
 }
 
 /**
