@@ -2,6 +2,7 @@ package dev.local.aichangereviewer.editor
 
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorCustomElementRenderer
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.colors.EditorFontType
 import com.intellij.openapi.editor.markup.TextAttributes
@@ -433,9 +434,10 @@ internal object ClusterPlacement {
 
     fun usableRight(editor: Editor): Int {
         val area = editor.scrollingModel.visibleArea
-        val bar = editor.scrollPane.verticalScrollBar
+        val ex = editor as? EditorEx
+        val bar = ex?.scrollPane?.verticalScrollBar
         val scrollbar = if (bar != null && bar.isVisible) bar.width else 0
-        val gutter = editor.gutterComponentEx?.width ?: 0
+        val gutter = ex?.gutterComponentEx?.width ?: 0
         return usableRight(area.x, area.width, scrollbar, gutter)
     }
 
