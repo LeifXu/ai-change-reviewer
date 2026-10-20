@@ -43,7 +43,7 @@ internal object MiniDiff {
     }
 
     private fun tagged(prefix: String, line: String): String {
-        val body = if (line.isEmpty()) "⏎" else line
+        val body = if (line.isEmpty()) "(blank line)" else line
         return "$prefix $body"
     }
 

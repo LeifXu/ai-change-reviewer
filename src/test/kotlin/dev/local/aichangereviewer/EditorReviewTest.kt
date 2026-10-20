@@ -151,9 +151,10 @@ class EditorReviewTest : BasePlatformTestCase() {
         }
         assertTrue(channelDistance(tint, page) < channelDistance(full, page))
         assertEquals(
-            ReviewColors.modifiedGutter(modifiedEditor).rgb,
+            ReviewColors.lineTint(modifiedEditor, HunkKind.MODIFIED).rgb,
             modifiedGreen.getErrorStripeMarkColor(modifiedEditor.colorsScheme)!!.rgb,
         )
+        assertTrue(modifiedGreen.isThinErrorStripeMark)
         val words = modifiedEditor.markupModel.allHighlighters.filter {
             it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.WORD
         }

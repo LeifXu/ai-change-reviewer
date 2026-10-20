@@ -9,6 +9,7 @@ import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.Project
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import javax.swing.SwingUtilities
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import java.awt.AlphaComposite
 import java.awt.Cursor
@@ -297,7 +298,11 @@ internal class ReviewControlsRenderer(
                 editor.offsetToVisualPosition(inlay.offset, true, false),
             ).x
             if (targetRegion.x < caretX - 1) {
-                forceOverflow = true
+                if (!forceOverflow) {
+                    forceOverflow = true
+                    val host = editor
+                    SwingUtilities.invokeLater { HunkClusterHost.reflow(host) }
+                }
                 return
             }
             val boxes = layout(editor)

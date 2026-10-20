@@ -10,6 +10,7 @@ import dev.local.aichangereviewer.editor.MotionGate
 import dev.local.aichangereviewer.editor.ReviewControlsRenderer
 import dev.local.aichangereviewer.external.ReviewSettings
 import dev.local.aichangereviewer.external.ReviewSettingsConfigurable
+import dev.local.aichangereviewer.session.HunkComputer
 import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.toolwindow.FileChangeRenderer
 import dev.local.aichangereviewer.toolwindow.MiniDiff
@@ -70,10 +71,23 @@ class UiPolishTest : BasePlatformTestCase() {
         assertFalse(text.contains("more"))
     }
 
+    fun testSampleDeletionKeepsTheBlankLine() {
+        val baseline = "package main\n\nfunc main() {\n\tprintln(\"reviewed\")\n\tprintln(\"added\")\n}\n\nfunc second() { println(\"second-hunk\") }\n\nfunc third() { println(\"third-hunk\") }\n"
+        val current = "package main\n\nfunc main() {\n\tprintln(\"reviewed again\")\n}\n\nfunc third() { println(\"third-hunk\") }\n\nfunc fourth() { println(\"brand new\") }\n"
+        val deleted = HunkComputer.compute(baseline, current).filter { it.kind == HunkKind.DELETED }
+        assertEquals(1, deleted.size)
+        val hunk = deleted.single()
+        val preview = MiniDiff.format(hunk.kind, hunk.baselineText, hunk.currentText)
+        assertTrue(
+            "label=${hunk.lineLabel()} baseline=${hunk.baselineText.replace("\n", "\\n")} preview=$preview",
+            preview.contains("(blank line)"),
+        )
+    }
+
     fun testBlankDeletedLineIsLabeled() {
         val text = MiniDiff.format(HunkKind.DELETED, "func second()\n\n", "")
         assertTrue(text.contains("- func second()"))
-        assertTrue(text.contains("- ⏎"))
+        assertTrue(text.contains("- (blank line)"))
         assertFalse(text.lines().any { it == "-" || it == "- " })
     }
 

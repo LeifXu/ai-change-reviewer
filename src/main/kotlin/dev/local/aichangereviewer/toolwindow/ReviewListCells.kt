@@ -381,7 +381,10 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
             val edgePad = JBUI.scale(16)
             val titleReserve = if (hoverRow && actionsOn) JBUI.scale(56) else edgePad
             val titleLimit = (width - textX - titleReserve).coerceAtLeast(JBUI.scale(24))
-            val previewLimit = (width - textX - edgePad).coerceAtLeast(JBUI.scale(24))
+            val rowLeft = inset + JBUI.scale(8)
+            val rowRight = width - inset - JBUI.scale(8)
+            val rowWidth = (rowRight - rowLeft).coerceAtLeast(JBUI.scale(24))
+            val previewLimit = (rowRight - textX).coerceAtLeast(JBUI.scale(24))
             canvas.font = nameFont
             canvas.color = titleColor
             canvas.drawString(clipText(nameMetrics, titleText, titleLimit), textX, baseline)
@@ -392,14 +395,14 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
                 for (line in previewLines) {
                     val addedLine = line.startsWith("+")
                     val removedLine = line.startsWith("-")
-                    val blank = line.endsWith("⏎")
+                    val blank = line.endsWith("(blank line)")
                     canvas.color = when {
                         addedLine -> Motion.withAlpha(ReviewColors.kindAdded, 0.16f)
                         removedLine -> Motion.withAlpha(ReviewColors.kindDeleted, 0.16f)
                         else -> ReviewColors.badgeFill
                     }
                     val rowH = previewMetrics.height + JBUI.scale(2)
-                    canvas.fillRoundRect(textX - JBUI.scale(4), lineY, previewLimit + JBUI.scale(8), rowH, JBUI.scale(4), JBUI.scale(4))
+                    canvas.fillRoundRect(rowLeft, lineY, rowWidth, rowH, JBUI.scale(4), JBUI.scale(4))
                     canvas.color = when {
                         blank -> ReviewColors.mutedText
                         addedLine -> ReviewColors.kindAdded
@@ -523,7 +526,7 @@ internal class CaptureDot : JPanel() {
 internal class HeaderCard : JPanel(BorderLayout()) {
     init {
         isOpaque = false
-        border = JBUI.Borders.empty(8, 12, 6, 12)
+        border = JBUI.Borders.empty(6, 12, 4, 12)
     }
 
     override fun paintComponent(graphics: Graphics) {

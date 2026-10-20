@@ -172,7 +172,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
             add(headerRow)
-            add(Box.createVerticalStrut(JBUI.scale(8)))
+            add(Box.createVerticalStrut(JBUI.scale(4)))
             add(progressBar)
             add(turnsLabel)
         }

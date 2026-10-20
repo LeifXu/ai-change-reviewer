@@ -335,13 +335,15 @@ internal class EditorDecorations(
         )
         highlighter.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
         highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.GREEN)
-        // The painter fills one more space after the line with this color. An
-        // opaque mix still comes out more saturated there, so the stripe is off
-        // and the line tint stays uniform.
-        (highlighter as? RangeHighlighterEx)?.isAfterEndOfLine = false
-        val gutter = ReviewColors.gutterFor(editor, hunk.kind)
-        highlighter.setErrorStripeMarkColor(gutter)
+        // A line highlighter also paints one character after the glyphs, and the
+        // scrollbar mark uses the error-stripe color. The scheme stripe is a
+        // saturated green block at the end of a long line. Keep both the same
+        // soft tint as the line, and draw the scrollbar mark as a hairline.
+        suppressEndCap(highlighter)
+        highlighter.setErrorStripeMarkColor(base)
+        highlighter.setThinErrorStripeMark(true)
         highlighter.errorStripeTooltip = if (hunk.kind == HunkKind.MODIFIED) "Modified" else "Added"
+        val gutter = ReviewColors.gutterFor(editor, hunk.kind)
         highlighter.lineMarkerRenderer = GutterMark(gutter, wedge = false)
         highlighters.add(highlighter)
         greenMarks.add(GreenMark(hunk.id, highlighter.startOffset, highlighter.endOffset))
@@ -362,6 +364,27 @@ internal class EditorDecorations(
         }
     }
 
+    /**
+     * Stops the one-character cap the painter draws after a line highlighter.
+     *
+     * [RangeHighlighterEx.setAfterEndOfLine] is unimplemented on the frontend
+     * highlighter wrapper and throws. The wrapper's origin is the real mark,
+     * so the flag is cleared there when the cast target cannot store it.
+     */
+    private fun suppressEndCap(highlighter: RangeHighlighter) {
+        val exposed = highlighter as? RangeHighlighterEx ?: return
+        if (!runCatching { exposed.isAfterEndOfLine = false }.isSuccess) {
+            val origin = runCatching {
+                exposed.javaClass.methods
+                    .firstOrNull { it.name == "origin" && it.parameterCount == 0 }
+                    ?.invoke(exposed) as? RangeHighlighterEx
+            }.getOrNull()
+            if (origin != null && origin !== exposed) {
+                runCatching { origin.isAfterEndOfLine = false }
+            }
+        }
+    }
+
     private fun addGutter(hunk: ReviewHunk, color: java.awt.Color, tooltip: String, wedge: Boolean) {
         val line = lineOf(hunk.startOffset2) ?: return
         val highlighter = editor.markupModel.addLineHighlighter(
@@ -372,6 +395,7 @@ internal class EditorDecorations(
         highlighter.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
         highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.GUTTER)
         highlighter.setErrorStripeMarkColor(color)
+        highlighter.setThinErrorStripeMark(true)
         highlighter.errorStripeTooltip = tooltip
         highlighter.lineMarkerRenderer = GutterMark(color, wedge)
         highlighters.add(highlighter)
@@ -409,7 +433,7 @@ internal class EditorDecorations(
                 )
                 highlighter.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
                 highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.WORD)
-                (highlighter as? RangeHighlighterEx)?.isAfterEndOfLine = false
+                suppressEndCap(highlighter)
                 highlighters.add(highlighter)
             }
         }

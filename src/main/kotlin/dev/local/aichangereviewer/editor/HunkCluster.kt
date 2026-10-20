@@ -2,6 +2,7 @@ package dev.local.aichangereviewer.editor
 
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.event.VisibleAreaEvent
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.editor.event.VisibleAreaListener
 import com.intellij.util.ui.JBUI
 import java.awt.Dimension
@@ -220,9 +221,11 @@ internal class HunkClusterOverlay(
 
 internal object HunkClusterHost {
     private const val RESIZED: String = "ai.change.reviewer.cluster.resized"
+    private val OVERLAY: Key<HunkClusterOverlay> = Key.create("ai.change.reviewer.clusterOverlay")
 
     fun install(editor: Editor, decorations: EditorDecorations): HunkClusterOverlay {
         val overlay = HunkClusterOverlay(editor, decorations)
+        editor.putUserData(OVERLAY, overlay)
         val layered = editorLayer(editor.component)
         if (layered != null) {
             layered.setLayer(overlay, JLayeredPane.PALETTE_LAYER)
@@ -247,7 +250,12 @@ internal object HunkClusterHost {
         return overlay
     }
 
+    fun reflow(editor: Editor) {
+        editor.getUserData(OVERLAY)?.place()
+    }
+
     fun detach(editor: Editor, overlay: HunkClusterOverlay) {
+        editor.putUserData(OVERLAY, null)
         overlay.follow(null)
         val resized = overlay.getClientProperty(RESIZED) as? ComponentAdapter
         if (!editor.isDisposed && resized != null) {
