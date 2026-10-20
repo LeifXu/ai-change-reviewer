@@ -112,7 +112,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         ignored.parentFile.mkdirs()
         ignored.writeText("skip")
 
-        service().externalRefreshIntervalMillis = 40
+        service().externalRefreshIntervalMillis = 0
         service().startCapture()
         assertTrue(service().externalRefreshActive)
 
@@ -127,14 +127,18 @@ class ChangeDetectionTest : BasePlatformTestCase() {
             StandardOpenOption.APPEND,
         )
 
-        val deadline = System.currentTimeMillis() + 8_000
-        while (
-            service().changes.none { it.path.endsWith("/polled.txt") } &&
-            System.currentTimeMillis() < deadline
-        ) {
+        val before = service().externalRefreshCount
+        service().requestExternalRefresh()
+        val deadline = System.currentTimeMillis() + 15_000
+        while (service().externalRefreshCount == before && System.currentTimeMillis() < deadline) {
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-            Thread.sleep(25)
+            Thread.sleep(15)
         }
+        assertTrue(
+            "External refresh did not finish (count=$before, now=${service().externalRefreshCount})",
+            service().externalRefreshCount > before,
+        )
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
 
         val change = changeEnding("polled.txt")
         assertEquals(ChangeKind.MODIFIED, change.kind)
@@ -276,6 +280,12 @@ class ChangeDetectionTest : BasePlatformTestCase() {
         edit(small, "ok!")
 
         assertEquals(listOf("small.txt"), service().changes.map { it.path.substringAfterLast('/') })
+        assertTrue(service().skipped.any { it.path.endsWith("/huge.txt") && it.reason == "too large to review" })
+        service().flushPendingNotifications()
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertTrue(panel.changeRows.any { row -> row.contains("huge.txt") && row.contains("too large to review") })
     }
 
     fun testStopDetachesListenersAndFreezesTheSession() {

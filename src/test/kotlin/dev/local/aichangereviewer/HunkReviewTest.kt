@@ -306,7 +306,7 @@ class HunkReviewTest : BasePlatformTestCase() {
         assertEquals(0, service().progress.pending)
     }
 
-    fun testRejectCreatedFileEmptiesContentWithoutDeleting() {
+    fun testRejectCreatedFileDeletesItWhenContentIsUnchanged() {
         val anchor = localFile("src/anchor-created.txt", "anchor\n")
         service().startCapture()
         lateinit var created: VirtualFile
@@ -315,14 +315,18 @@ class HunkReviewTest : BasePlatformTestCase() {
             VfsUtil.saveText(created, "created-body\n")
         }
         val change = changeEnding("brand-new.txt")
+        val parent = created.parent
+        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, created, 0), true)
         val result = service().rejectFile(change.path)
 
         assertTrue(result is ReviewResult.Applied)
         assertTrue(result.applied >= 1)
-        assertTrue(created.isValid)
-        assertTrue(File(created.path).exists())
-        assertEquals("", document(created).text)
-        assertTrue(service().changes.single { it.path == created.path }.hunks.isEmpty())
+        assertFalse(created.isValid)
+        assertFalse(File(created.path).exists())
+        assertTrue(parent.isValid)
+        assertTrue(parent.isDirectory)
+        assertNull(FileEditorManager.getInstance(project).getSelectedEditor(created))
+        assertTrue(service().changes.none { it.path == change.path })
     }
 
     fun testRejectDeletedFileRestoresOnlyWhenPathIsFree() {

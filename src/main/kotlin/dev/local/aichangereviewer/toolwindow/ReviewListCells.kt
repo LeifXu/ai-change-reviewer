@@ -12,6 +12,7 @@ import com.intellij.util.ui.UIUtil
 import dev.local.aichangereviewer.editor.Motion
 import dev.local.aichangereviewer.editor.ReviewColors
 import dev.local.aichangereviewer.session.HunkKind
+import dev.local.aichangereviewer.session.SkippedFile
 import java.awt.AlphaComposite
 import java.awt.BasicStroke
 import java.awt.BorderLayout
@@ -109,6 +110,7 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
     private var directory: String = ""
     private var kind: String = ""
     private var pendingCount: Int = 0
+    private var note: String = ""
     private var selectedRow = false
     private var hoverRow = false
     private var actionsOn = false
@@ -137,7 +139,8 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             else -> ""
         }
         kind = parsed.kind
-        pendingCount = parsed.badge.substringBefore('/').toIntOrNull() ?: 0
+        note = if (parsed.badge == SkippedFile.TOO_LARGE) parsed.badge else ""
+        pendingCount = if (note.isEmpty()) parsed.badge.substringBefore('/').toIntOrNull() ?: 0 else 0
         actionsOn = pendingCount > 0
         hoverRow = list.getClientProperty(HOVER_INDEX) == index
         selectedRow = selected
@@ -170,7 +173,11 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             val gap = if (directory.isEmpty()) 0 else JBUI.scale(1)
             val block = nameMetrics.height + if (directory.isEmpty()) 0 else pathMetrics.height + gap
             var baseline = (height - block) / 2 + nameMetrics.ascent
-            val reserve = if (hoverRow && actionsOn) RowChrome.reserve(includeDiff = true) else JBUI.scale(40)
+            val reserve = when {
+                hoverRow && actionsOn -> RowChrome.reserve(includeDiff = true)
+                note.isNotEmpty() -> JBUI.scale(150)
+                else -> JBUI.scale(40)
+            }
             val textLimit = (width - textX - reserve).coerceAtLeast(JBUI.scale(24))
             canvas.font = nameFont
             canvas.color = UIUtil.getListForeground()
@@ -191,6 +198,8 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             }
             if (hoverRow && actionsOn) {
                 paintRowActions(canvas, RowChrome.boxes(width, height, includeDiff = true))
+            } else if (note.isNotEmpty()) {
+                drawBadge(canvas, width, height, note)
             } else if (pendingCount > 0) {
                 drawBadge(canvas, width, height, pendingCount.toString())
             }

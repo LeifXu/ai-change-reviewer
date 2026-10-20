@@ -32,7 +32,11 @@ class ReviewSessionService(private val project: Project) : Disposable {
     private val epoch = AtomicInteger()
     private val publishGeneration = AtomicInteger()
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
-    private val model = ChangeModel(lock) { stateRef.get() == CaptureState.CAPTURING }
+    private val model = ChangeModel(
+        lock = lock,
+        isCapturing = { stateRef.get() == CaptureState.CAPTURING },
+        onAsyncUpdate = { schedulePublish() },
+    )
     private val review = HunkActions(project, model)
     private val filter = ChangeFilter(project) { maxFileBytes }
 
@@ -71,8 +75,33 @@ class ReviewSessionService(private val project: Project) : Disposable {
     @Volatile
     var externalRefreshIntervalMillis: Long = DEFAULT_EXTERNAL_REFRESH_INTERVAL_MILLIS
 
+    var asyncDiffMinChars: Int
+        get() = model.asyncDiffMinChars
+        set(value) {
+            model.asyncDiffMinChars = value
+        }
+
     val externalRefreshActive: Boolean
         get() = externalRefresh?.active == true
+
+    val externalRefreshCount: Int
+        get() = externalRefresh?.completedRefreshes ?: 0
+
+    val lastExternalRefreshMillis: Long
+        get() = externalRefresh?.lastDurationMillis ?: 0L
+
+    val skippedExternalRefreshes: Int
+        get() = externalRefresh?.skippedRefreshes ?: 0
+
+    val skipped: List<SkippedFile>
+        get() = model.skipped()
+
+    val pendingAsyncDiffs: Int
+        get() = model.pendingDiffs()
+
+    fun requestExternalRefresh() {
+        externalRefresh?.refreshNow(rotate = false)
+    }
 
     val state: CaptureState
         get() = stateRef.get()
@@ -223,6 +252,7 @@ class ReviewSessionService(private val project: Project) : Disposable {
                 startedAt = session?.startedAt,
                 changes = model.copyChanges(),
                 progress = model.progress(),
+                skipped = model.skipped(),
             )
         }
     }
@@ -278,8 +308,9 @@ class ReviewSessionService(private val project: Project) : Disposable {
     }
 
     private fun finishReview(result: ReviewResult): ReviewResult {
-        if (result is ReviewResult.Conflict) {
-            notifyConflict(result.message)
+        when (result) {
+            is ReviewResult.Conflict -> notifyConflict(result.message)
+            is ReviewResult.Applied -> result.notice?.let { notifyConflict(it) }
         }
         publishSnapshot()
         return result

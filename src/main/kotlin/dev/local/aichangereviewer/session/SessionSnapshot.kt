@@ -10,6 +10,7 @@ data class SessionSnapshot(
     val startedAt: Long?,
     val changes: List<FileChange>,
     val progress: ReviewProgress = ReviewProgress(0, 0),
+    val skipped: List<SkippedFile> = emptyList(),
 )
 
 internal data class CaptureSession(

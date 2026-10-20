@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前版本：**0.6.0**（界面打磨，审阅逻辑仍是 M4）。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放圆角的 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。目前只保证 Windows 上的 GoLand。WSL 路径和脚本还在，但是实验性的，暂不维护。
+当前版本：**0.7.0**（冲突、自动保存、稳定性）。目前只保证 Windows 上的 GoLand。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放圆角的 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -43,14 +43,14 @@
 - 检测到变更后又改了该区域时，Reject 报冲突且不写文件
 - Reject all 在第一个冲突处停下，并保留已经回退的 hunk
 - 进度是已审阅 / 总数
-- 拒绝新建文件的全部 hunk 会把内容清空，但不会删除文件
+- 拒绝新建文件的全部 hunk，且内容仍等于创建时记下的文本时，会通过 VFS 删除该文件。父目录留着。撤销命令恢复不了这次删除，用 Local History 找回。创建后又改过内容时会报冲突，不删除
 - 拒绝已删除文件时，只有路径空着才恢复内容，否则报冲突
 - 编辑器里，新增和修改的当前行有绿色范围高亮，删除的基线文本是红色 block inlay，inlay 不改变 Document 文本
 - 接受或拒绝后，对应高亮和 inlay 消失；Stop capture 后编辑器标记清空
 - 关闭其中一个编辑器只释放该编辑器的标记，同一文件的另一个编辑器还在
 - 上一个 / 下一个按文件路径和偏移排序，能跨文件，进度文案是 `Review 当前/pending 总数`
 - 全部审阅动作都已注册；光标处接受 / 拒绝作用在正确的 hunk 上，并沿用冲突检查；没有会话时这些动作禁用；默认快捷键与上表一致
-- Reject 不保存。磁盘上仍是拒绝前的内容时，Document 变为未保存。编辑器条正文仍是 `Review N/M`，未保存用圆点和可访问名称 `not saved` 表示
+- Reject 成功后调用 `FileDocumentManager.saveDocument` 把 Document 写到磁盘。命令仍是一条 “Reject AI change”。撤销之后 Document 回到拒绝前的文本，并变成未保存。保存失败（只读或被别的进程锁住）时给出明确通知，编辑器里保留已拒绝的文本。编辑器条正文仍是 `Review N/M`；只有 Document 确实未保存时才显示圆点，可访问名称里才有 `not saved`
 - 回合 JSON：合法的 Codex `agent-turn-complete`（含多余字段）能解析；畸形 JSON、缺 `cwd`、`cwd` 不是字符串、空白 `cwd`、过大正文会被拒绝
 - WSL 路径：`/mnt/c/...` 变成 `C:\...`，已知发行版下的 Linux 路径变成 `\\wsl$\<发行版>\...`
 - 工作目录匹配：Windows 上忽略大小写并统一分隔符；`C:/Work/App` 不会匹配 `C:/Work/App2`
@@ -75,8 +75,8 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 - 底部是主按钮 Accept all、次按钮 Reject all，以及溢出菜单（Open、Show diff、会话 id）。窄宽度会换行，按钮留在面板内部
 - Open 用 `OpenFileDescriptor` 跳到该 hunk 所在行。Show diff 用平台的 `DiffManager.showDiff`，和编辑器里的 Show diff 是同一条路径
 - Hunk 由公开 API `ComparisonManager.compareLines` 计算，策略是 `ComparisonPolicy.DEFAULT`，空白和换行差异都保留。id 是类型加上前后文本的 SHA-256 前 16 位，再加这段文本在文件里的出现序号。两边至少隔着一行没改的内容时，别处的编辑不会改变 id，已经接受或拒绝的状态还在。紧挨着的改动会合成一个 hunk。两段完全相同的文本共用签名，去掉前面一段后，后面那段的序号会变
-- Accept 不写文件。Reject 只通过 Document 上的 `WriteCommandAction` 回退那一段，命令名为 “Reject AI change”，并且不调用保存。文件会保持已修改。编辑器条在 Document 未保存时用圆点和可访问名称表示 `not saved`。这是 M2 的写回方式，M3 没有再加一条写盘路径
-- 新建文件的 hunk 全部拒绝后，文件内容被清空，文件本身仍留在磁盘上
+- Accept 不写文件。Reject 只通过 Document 上的 `WriteCommandAction` 回退那一段，命令名为 “Reject AI change”，成功后调用 `FileDocumentManager.saveDocument`。撤销会把编辑器文本改回去，文件在磁盘上仍是拒绝后的内容，所以 Document 变为未保存。保存失败时通知原因，编辑器文本保持已拒绝的状态。编辑器条只在 Document 未保存时画圆点
+- 新建文件的 hunk 全部拒绝，且当前内容仍等于会话记下的创建文本时，在同一条 “Reject AI change” 命令里 `VirtualFile.delete`。编辑器标签会先关掉。不删除目录。平台的撤销栈不会把这次删除还原，恢复路径是 Local History。内容已经和创建文本不一致时（例如用户又改过）报冲突，不删除
 - 已删除文件只有在路径空闲时才会被恢复；路径上已经有文件则报冲突，不覆盖
 
 ### 编辑器里的审阅
@@ -86,7 +86,7 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 - 新增、修改的当前行用 `MarkupModel.addRangeHighlighter` 铺绿色背景，并在行号槽画一条绿色标记
 - 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方：编辑器正常文字色，浅红色背景，没有删除线。颜色优先取配色方案的 `DiffColors.DIFF_DELETED`；方案色是灰色或缺失时用浅红色回退（浅色 `0xF6E6E4`，深色 `0x3E2E2E`）。新增行的绿色优先取 `DIFF_INSERTED`，其次 `DIFF_MODIFIED`。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
 - 光标或指针所在的 hunk 下方（删除则在红色文本和后文之间）有 Accept、Reject、Show diff 三个同高的胶囊。其余 hunk 只显示一行 Review 摘要。这些 inlay 不增加编辑器的可滚动宽度。点击和对应的快捷键动作都走 `ReviewOperations`，再进入 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变
-- 编辑器顶部是紧凑的进度条：`Review 2/5` 进度胶囊、未保存圆点、Accept file、Reject file，以及带箭头的 Previous / Next。未保存不写进可见文案，可访问名称里仍有 `not saved`。这些按钮调用同一组 `ReviewOperations` 方法。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
+- 编辑器顶部是紧凑的进度条：`Review 2/5` 进度胶囊、Accept file、Reject file，以及带箭头的 Previous / Next。Document 未保存时才在胶囊旁画圆点，可见文案不含 `not saved`，可访问名称里才有。成功的 Reject 会把文件存盘，圆点随之消失。这些按钮调用同一组 `ReviewOperations` 方法。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
 - **Next change** 是 Alt+Page Down，**Previous change** 是 Alt+Page Up。Alt+Shift+Up / Down 已经是“上移 / 下移当前行”，所以没有占用。到最后一个再 Next 会回到第一个
 - 标记跟着会话重算更新。接受、拒绝，或该文件不再有 pending hunk 时清掉。Stop capture 后编辑器标记和通知条都去掉；工具窗口仍保留这次会话的列表
 - 编辑器关闭时卸下该编辑器的 highlighter 和 inlay。工程关闭时宿主 `Disposable` 一起释放
@@ -268,4 +268,23 @@ Windows 上脚本默认在 `%LOCALAPPDATA%\JetBrains` 和 `%USERPROFILE%\.cache\
 - **M2** Diff 与按 hunk 审阅：行级 hunk、稳定 id、接受 / 拒绝、冲突时不写文件、工具窗口进度。
 - **M3** 编辑器 UI：新增为绿色、删除为红色 inlay；行内接受或拒绝；上一个 / 下一个（Alt+Page Up / Alt+Page Down）。
 - **M4** 外部回合信号：回环 HTTP 入口、Codex notify 脚本、按工作目录关联到已打开的项目。完成通知不是开始基线。目前只保证 Windows；WSL 脚本保留为实验性、暂不维护。
-- **M5** 冲突处理、自动化测试与稳定性。
+- **M5** 冲突、拒绝后自动保存、新建文件在安全检查通过后删除、过大文件提示、刷新与大文件 diff 的稳定性。目前只保证 Windows。
+
+## Windows 手工验证
+
+下面的步骤在 GoLand **2026.2.3**（build **262.10968.67**）上做。插件 zip 用 `./gradlew buildPlugin` 生成，在 `build/distributions/ai-change-reviewer-0.7.0.zip`。不要解压。
+
+1. **Settings | Plugins** → 齿轮 → **Install Plugin from Disk...**，选中该 zip，重启 GoLand。
+2. 打开一个本地 Go 项目。右侧 **AI Change Reviewer**，点 **Start**。
+3. 自己把下面一行加进 `%USERPROFILE%\.codex\config.toml`（路径换成脚本的真实路径）。插件不会写这个文件。
+
+```toml
+notify = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\path\\to\\notify-codex.ps1"]
+```
+
+4. 在资源管理器里改一个已有文件，并新建一个文本文件。工具窗口应出现这两项。超过 1 MiB 的文本文件显示 **too large to review**，不进入 hunk 列表。
+5. 让 Codex 完成一轮。气球文案类似 `Codex finished · 2 files changed`。点 **Review**。
+6. 对已有文件的一个 hunk 点 **Reject**。磁盘内容应马上变成拒绝后的文本。Ctrl+Z 后编辑器回到拒绝前的文本，文件变为未保存。
+7. 对新建文件点 **Reject file**。文件从磁盘消失，编辑器标签关掉，所在目录还在。Ctrl+Z 不会把文件还原。需要时用 **Local History** 恢复。
+8. 在新建文件里再打一行字，然后 **Reject file**。应出现冲突通知，文件还在。
+9. 停止捕获后再改文件，工具窗口不再增加变更。

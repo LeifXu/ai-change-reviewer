@@ -16,12 +16,32 @@ import com.intellij.openapi.diagnostic.logger
 internal class ChangeModel(
     private val lock: Any,
     private val isCapturing: () -> Boolean,
+    private val onAsyncUpdate: () -> Unit = {},
 ) {
     private val baselines = HashMap<String, FileContent>()
     private val originalPaths = HashMap<String, String>()
     private val changes = LinkedHashMap<String, FileChange>()
     private val rejected = HashSet<String>()
+    private val createdText = HashMap<String, String>()
+    private val userEdited = HashSet<String>()
+    private val oversized = LinkedHashMap<String, String>()
+    private val diffGenerations = HashMap<String, Long>()
     private val ledger = ReviewLedger()
+    private val diffQueue = HunkDiffQueue { path, generation, baseline, current, hunks ->
+        val publish = synchronized(lock) {
+            applyComputedHunks(path, generation, baseline, current, hunks)
+        }
+        if (publish) {
+            onAsyncUpdate()
+        }
+    }
+
+    /**
+     * Texts at least this many characters are diffed off the EDT.
+     * Smaller texts stay on the caller thread so a review action can read hunks immediately.
+     */
+    @Volatile
+    var asyncDiffMinChars: Int = DEFAULT_ASYNC_DIFF_CHARS
 
     fun clear() {
         synchronized(lock) {
@@ -29,26 +49,32 @@ internal class ChangeModel(
             originalPaths.clear()
             changes.clear()
             rejected.clear()
+            createdText.clear()
+            userEdited.clear()
+            oversized.clear()
+            diffGenerations.clear()
             ledger.clear()
         }
     }
 
     fun rememberBaseline(path: String, baseline: FileContent) {
         synchronized(lock) {
-            if (!isCapturing() || path in rejected || path in baselines) {
+            val key = canonicalLocked(path)
+            if (!isCapturing() || key in rejected || key in baselines) {
                 return
             }
-            baselines[path] = baseline
-            originalPaths.putIfAbsent(path, path)
+            baselines[key] = baseline
+            originalPaths.putIfAbsent(key, key)
         }
     }
 
     fun applyContent(path: String, current: FileContent, now: Long): Boolean {
         synchronized(lock) {
-            if (!isCapturing() || path in rejected) {
+            val key = canonicalLocked(path)
+            if (!isCapturing() || key in rejected) {
                 return false
             }
-            return writeContentLocked(path, current, now)
+            return writeContentLocked(key, current, now)
         }
     }
 
@@ -59,23 +85,25 @@ internal class ChangeModel(
      */
     fun syncContent(path: String, current: FileContent, now: Long): Boolean {
         synchronized(lock) {
-            if (path in rejected) {
+            val key = canonicalLocked(path)
+            if (key in rejected) {
                 return false
             }
-            return writeContentLocked(path, current, now)
+            return writeContentLocked(key, current, now)
         }
     }
 
     fun advanceBaseline(path: String, baseline: FileContent, now: Long) {
         synchronized(lock) {
-            if (path in rejected || (path !in baselines && path !in changes)) {
+            val key = canonicalLocked(path)
+            if (key in rejected || (key !in baselines && key !in changes)) {
                 return
             }
-            baselines[path] = baseline
-            val origin = originalPaths[path] ?: path
-            val current = changes[path]?.current ?: baseline
-            val first = changes[path]?.firstChangedAt ?: now
-            put(path, origin, baseline, current, first, now)
+            baselines[key] = baseline
+            val origin = originalPaths[key] ?: key
+            val current = changes[key]?.current ?: baseline
+            val first = changes[key]?.firstChangedAt ?: now
+            put(key, origin, baseline, current, first, now)
         }
     }
 
@@ -84,7 +112,7 @@ internal class ChangeModel(
             if (!isCapturing()) {
                 return false
             }
-            return renameLocked(oldPath, newPath, now)
+            return renameLocked(canonicalLocked(oldPath), newPath, now)
         }
     }
 
@@ -110,11 +138,14 @@ internal class ChangeModel(
             if (!isCapturing()) {
                 return false
             }
-            rejected.add(path)
-            baselines.remove(path)
-            originalPaths.remove(path)
-            ledger.forget(path)
-            return changes.remove(path) != null
+            val key = canonicalLocked(path)
+            rejected.add(key)
+            baselines.remove(key)
+            originalPaths.remove(key)
+            createdText.remove(key)
+            userEdited.remove(key)
+            ledger.forget(key)
+            return changes.remove(key) != null
         }
     }
 
@@ -134,19 +165,81 @@ internal class ChangeModel(
 
     fun change(path: String): FileChange? {
         synchronized(lock) {
-            return changes[path]
+            return changes[canonicalLocked(path)]
+        }
+    }
+
+    fun createdSnapshot(path: String): String? {
+        synchronized(lock) {
+            return createdText[canonicalLocked(path)]
+        }
+    }
+
+    fun wasUserEdited(path: String): Boolean {
+        synchronized(lock) {
+            return canonicalLocked(path) in userEdited
+        }
+    }
+
+    /**
+     * A Document edit on a created file, outside a review command.
+     * VFS updates from the agent do not call this, so they can still match the created bytes.
+     */
+    fun noteUserEdit(path: String, text: String) {
+        synchronized(lock) {
+            val key = canonicalLocked(path)
+            val recorded = createdText[key] ?: return
+            if (recorded.isEmpty() || ledger.hasToken(key) || baselines[key] !is FileContent.Absent) {
+                return
+            }
+            val current = (changes[key]?.current as? FileContent.Text)?.text
+            if (current == recorded && text != recorded) {
+                userEdited.add(key)
+            }
+        }
+    }
+
+    fun noteOversized(path: String): Boolean {
+        synchronized(lock) {
+            if (!isCapturing()) {
+                return false
+            }
+            val key = canonicalLocked(path)
+            if (oversized.containsKey(key)) {
+                return false
+            }
+            oversized[key] = SkippedFile.TOO_LARGE
+            return true
+        }
+    }
+
+    fun skipped(): List<SkippedFile> {
+        synchronized(lock) {
+            return oversized.map { (path, reason) -> SkippedFile(path, reason) }.sortedBy { it.path }
+        }
+    }
+
+    fun pendingDiffs(): Int = diffQueue.pending
+
+    fun markReviewed(path: String, ids: List<String>, status: HunkStatus) {
+        synchronized(lock) {
+            val key = canonicalLocked(path)
+            for (id in ids) {
+                ledger.force(key, id, status)
+            }
+            refreshReviewedCount(key)
         }
     }
 
     fun findHunk(path: String, hunkId: String): ReviewHunk? {
         synchronized(lock) {
-            return changes[path]?.hunks?.firstOrNull { it.id == hunkId }
+            return changes[canonicalLocked(path)]?.hunks?.firstOrNull { it.id == hunkId }
         }
     }
 
     fun hunkIds(path: String): List<String> {
         synchronized(lock) {
-            return orderedHunks(changes[path]).map { it.id }
+            return orderedHunks(changes[canonicalLocked(path)]).map { it.id }
         }
     }
 
@@ -159,7 +252,8 @@ internal class ChangeModel(
     }
 
     fun <T> withReviewToken(path: String, hunkId: String, status: HunkStatus, block: () -> T): T {
-        ledger.begin(path, hunkId, status)
+        val key = synchronized(lock) { canonicalLocked(path) }
+        ledger.begin(key, hunkId, status)
         try {
             return block()
         } finally {
@@ -169,28 +263,47 @@ internal class ChangeModel(
 
     fun unmarkReviewed(path: String, hunkId: String) {
         synchronized(lock) {
-            ledger.unmark(path, hunkId)
-            refreshReviewedCount(path)
+            val key = canonicalLocked(path)
+            ledger.unmark(key, hunkId)
+            refreshReviewedCount(key)
         }
     }
 
     private fun writeContentLocked(path: String, current: FileContent, now: Long): Boolean {
-        val baseline = baselines[path] ?: return false
-        val origin = originalPaths[path] ?: path
-        val previous = changes[path]
-        if (same(baseline, current) && origin == path) {
-            ledger.onRecomputed(path, emptySet())
-            return changes.remove(path) != null
+        val key = canonicalLocked(path)
+        val baseline = baselines[key] ?: return false
+        rememberCreated(key, baseline, current)
+        val origin = originalPaths[key] ?: key
+        val previous = changes[key]
+        if (same(baseline, current) && origin == key) {
+            ledger.onRecomputed(key, emptySet())
+            return changes.remove(key) != null
         }
         if (previous != null && previous.originalPath == origin && same(previous.current, current)) {
-            if (ledger.hasToken(path)) {
-                ledger.onRecomputed(path, previous.hunks.map { it.id }.toSet())
-                refreshReviewedCount(path)
+            if (ledger.hasToken(key)) {
+                ledger.onRecomputed(key, previous.hunks.map { it.id }.toSet())
+                refreshReviewedCount(key)
             }
             return false
         }
-        put(path, origin, baseline, current, previous?.firstChangedAt ?: now, now)
+        put(key, origin, baseline, current, previous?.firstChangedAt ?: now, now)
         return true
+    }
+
+    private fun rememberCreated(path: String, baseline: FileContent, current: FileContent) {
+        if (baseline !is FileContent.Absent || current !is FileContent.Text) {
+            return
+        }
+        if (path in userEdited || ledger.hasToken(path) || ledger.count(path) > 0) {
+            if (path !in createdText) {
+                createdText[path] = current.text
+            }
+            return
+        }
+        val recorded = createdText[path]
+        if (recorded == null || recorded.isEmpty()) {
+            createdText[path] = current.text
+        }
     }
 
     private fun refreshReviewedCount(path: String) {
@@ -216,6 +329,13 @@ internal class ChangeModel(
         val origin = originalPaths.remove(oldPath) ?: oldPath
         baselines[newPath] = baseline
         originalPaths[newPath] = origin
+        createdText.remove(oldPath)?.let { createdText[newPath] = it }
+        if (oldPath in userEdited) {
+            userEdited.remove(oldPath)
+            userEdited.add(newPath)
+        }
+        oversized.remove(oldPath)?.let { oversized[newPath] = it }
+        diffGenerations.remove(oldPath)?.let { diffGenerations[newPath] = it }
         ledger.relocate(oldPath, newPath)
         val previous = changes.remove(oldPath)
         val current = previous?.current ?: baseline
@@ -231,11 +351,7 @@ internal class ChangeModel(
         firstChangedAt: Long,
         now: Long,
     ) {
-        val hunks = if (baseline.textOrEmpty() == current.textOrEmpty()) {
-            emptyList()
-        } else {
-            HunkComputer.compute(baseline.textOrEmpty(), current.textOrEmpty())
-        }
+        val hunks = resolveHunks(path, baseline.textOrEmpty(), current.textOrEmpty())
         ledger.onRecomputed(path, hunks.map { it.id }.toSet())
         if (same(baseline, current) && origin == path) {
             if (changes.remove(path) != null) {
@@ -263,6 +379,50 @@ internal class ChangeModel(
         }
     }
 
+    private fun resolveHunks(path: String, baseline: String, current: String): List<ReviewHunk> {
+        if (baseline == current) {
+            diffGenerations.remove(path)
+            return emptyList()
+        }
+        val size = baseline.length.toLong() + current.length.toLong()
+        if (size < asyncDiffMinChars) {
+            diffGenerations.remove(path)
+            return HunkComputer.compute(baseline, current)
+        }
+        val generation = (diffGenerations[path] ?: 0L) + 1L
+        diffGenerations[path] = generation
+        val previous = changes[path]?.hunks ?: emptyList()
+        diffQueue.submit(path, generation, baseline, current)
+        return previous
+    }
+
+    private fun applyComputedHunks(
+        path: String,
+        generation: Long,
+        baseline: String,
+        current: String,
+        hunks: List<ReviewHunk>,
+    ): Boolean {
+        if (diffGenerations[path] != generation) {
+            return false
+        }
+        val existing = changes[path] ?: return false
+        if (existing.baseline.textOrEmpty() != baseline || existing.current.textOrEmpty() != current) {
+            return false
+        }
+        ledger.onRecomputed(path, hunks.map { it.id }.toSet())
+        changes[path] = existing.copy(hunks = hunks, reviewedHunks = ledger.count(path))
+        return true
+    }
+
+    private fun canonicalLocked(path: String): String {
+        if (path in baselines || path in changes || path in createdText || path in oversized || path in rejected) {
+            return path
+        }
+        val known = baselines.keys.asSequence() + changes.keys + createdText.keys + oversized.keys + rejected
+        return known.firstOrNull { PathKeys.equivalent(it, path) } ?: path
+    }
+
     private fun orderedHunks(change: FileChange?): List<ReviewHunk> {
         if (change == null) {
             return emptyList()
@@ -288,6 +448,8 @@ internal class ChangeModel(
     }
 
     companion object {
+        const val DEFAULT_ASYNC_DIFF_CHARS: Int = 200_000
+
         private val log = logger<ChangeModel>()
     }
 }
