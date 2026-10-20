@@ -140,7 +140,11 @@ class EditorReviewTest : BasePlatformTestCase() {
         val greenAttributes = modifiedGreen.getTextAttributes(modifiedEditor.colorsScheme)
         assertNotNull(greenAttributes)
         assertEquals(ReviewColors.lineTint(modifiedEditor, HunkKind.MODIFIED).rgb, greenAttributes!!.backgroundColor.rgb)
-        assertTrue(greenAttributes.backgroundColor.alpha < 255)
+        assertEquals(255, greenAttributes.backgroundColor.alpha)
+        val full = ReviewColors.modifiedBackground(modifiedEditor)
+        val page = modifiedEditor.colorsScheme.defaultBackground
+        assertFalse(greenAttributes.backgroundColor.rgb == full.rgb)
+        assertTrue(kotlin.math.abs(greenAttributes.backgroundColor.red - page.red) < kotlin.math.abs(full.red - page.red) + 1)
         assertEquals(
             ReviewColors.modifiedGutter(modifiedEditor).rgb,
             modifiedGreen.getErrorStripeMarkColor(modifiedEditor.colorsScheme)!!.rgb,
