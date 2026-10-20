@@ -92,7 +92,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val center = JBPanel<JBPanel<*>>(BorderLayout())
     private val filesSection = JBPanel<JBPanel<*>>(BorderLayout())
     private val hunksSection = JBPanel<JBPanel<*>>(BorderLayout())
-    private val splitter = JBSplitter(true, 0.46f)
+    private val splitter = JBSplitter(true, 0.36f, 0.24f, 0.62f)
 
     internal val projectNameText: String
         get() = projectNameLabel.text
@@ -127,17 +127,17 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         isOpaque = true
         preferredSize = JBUI.size(420, 520)
 
-        changeList.visibleRowCount = 6
+        changeList.visibleRowCount = 4
         changeList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         changeList.cellRenderer = FileChangeRenderer(project)
         changeList.fixedCellHeight = JBUI.scale(52)
-        changeList.background = UIUtil.getListBackground()
+        styleList(changeList)
         hunkList.emptyText.text = "No hunks in this file"
-        hunkList.visibleRowCount = 8
+        hunkList.visibleRowCount = 5
         hunkList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         hunkList.cellRenderer = HunkRenderer()
         hunkList.fixedCellHeight = JBUI.scale(52)
-        hunkList.background = UIUtil.getListBackground()
+        styleList(hunkList)
         chromeTimer.isRepeats = true
 
         captureStateLabel.font = UIUtil.getLabelFont().deriveFont(java.awt.Font.PLAIN)
@@ -176,16 +176,19 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         val header = HeaderCard()
         header.add(headerBody, BorderLayout.CENTER)
 
-        filesSection.isOpaque = false
+        filesSection.isOpaque = true
+        filesSection.background = UIUtil.getPanelBackground()
+        filesSection.minimumSize = JBUI.size(160, 96)
         filesSection.add(sectionTitle("Files"), BorderLayout.NORTH)
         filesSection.add(scroll(changeList), BorderLayout.CENTER)
-        hunksSection.isOpaque = false
+        hunksSection.isOpaque = true
+        hunksSection.background = UIUtil.getPanelBackground()
         hunksSection.add(sectionTitle("Hunks"), BorderLayout.NORTH)
         hunksSection.add(scroll(hunkList), BorderLayout.CENTER)
-        splitter.dividerWidth = JBUI.scale(8)
+        splitter.dividerWidth = JBUI.scale(10)
         splitter.firstComponent = filesSection
-        splitter.secondComponent = hunksSection
         center.isOpaque = false
+        center.add(splitter, BorderLayout.CENTER)
 
         reviewActionPanel.isOpaque = false
         reviewActionPanel.border = JBUI.Borders.empty(8, 4, 2, 4)
@@ -347,6 +350,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             if (select >= 0) {
                 selectedPath = snapshot.changes[select].path
                 changeList.selectedIndex = select
+                changeList.ensureIndexIsVisible(select)
             } else {
                 selectedPath = null
                 changeList.clearSelection()
@@ -476,20 +480,33 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     }
 
     private fun showBody(empty: Boolean) {
-        if (showingEmpty == empty && center.componentCount > 0) {
-            return
+        val second = if (empty) null else hunksSection
+        if (splitter.secondComponent !== second) {
+            splitter.secondComponent = second
+        }
+        if (!empty) {
+            val proportion = fileProportion(snapshot.changes.size)
+            if (splitter.proportion != proportion) {
+                splitter.proportion = proportion
+            }
         }
         showingEmpty = empty
-        center.removeAll()
-        if (empty) {
-            center.add(filesSection, BorderLayout.CENTER)
-        } else {
-            splitter.firstComponent = filesSection
-            splitter.secondComponent = hunksSection
-            center.add(splitter, BorderLayout.CENTER)
-        }
         center.revalidate()
         center.repaint()
+    }
+
+    private fun fileProportion(files: Int): Float {
+        val rows = files.coerceIn(1, 4)
+        return (0.18f + rows * 0.08f).coerceIn(0.28f, 0.5f)
+    }
+
+    private fun styleList(list: JBList<String>) {
+        val background = UIUtil.getListBackground()
+        list.background = background
+        list.foreground = UIUtil.getListForeground()
+        list.selectionBackground = background
+        list.selectionForeground = UIUtil.getListForeground()
+        list.isOpaque = true
     }
 
     private fun showOverflow() {
