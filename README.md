@@ -2,7 +2,7 @@
 
 个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前版本：**0.7.0**（冲突、自动保存、稳定性）。目前只保证 Windows 上的 GoLand。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器会给新增和修改的行加绿色背景，用红色只读 inlay 显示被删掉的基线文本（不写进 Document），并在每个 pending hunk 旁放圆角的 Accept / Reject / Show diff。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件，编辑器顶部条显示 `Review 2/5` 这样的位置。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口列出全部变更文件。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
+当前版本：**0.8.0**（浮动审阅条、行尾操作、词级高亮）。目前只保证 Windows 上的 GoLand。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器给新增和修改的行加很淡的底色，并只在改过的词上加深；删除的基线文本仍是红色只读 inlay（不写进 Document）。光标或指针所在的 hunk 在第一行行尾放 Accept / Reject，其它 hunk 只留槽标记。编辑器底部中央是浮动胶囊（`2 of 5`、Accept file、Reject file、上下切换），不再占一整行通知条。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口按文件卡片列出变更。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。一轮里没有新文件时，气球写 `Codex finished · no new changes`。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
@@ -83,10 +83,10 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 
 捕获进行中，并且该文件还有 pending hunk 时：
 
-- 新增、修改的当前行用 `MarkupModel.addRangeHighlighter` 铺绿色背景，并在行号槽画一条绿色标记
-- 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方：编辑器正常文字色，浅红色背景，没有删除线。颜色优先取配色方案的 `DiffColors.DIFF_DELETED`；方案色是灰色或缺失时用浅红色回退（浅色 `0xF6E6E4`，深色 `0x3E2E2E`）。新增行的绿色优先取 `DIFF_INSERTED`，其次 `DIFF_MODIFIED`。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
-- 光标或指针所在的 hunk 下方（删除则在红色文本和后文之间）有 Accept、Reject、Show diff 三个同高的胶囊。其余 hunk 只显示一行 Review 摘要。这些 inlay 不增加编辑器的可滚动宽度。点击和对应的快捷键动作都走 `ReviewOperations`，再进入 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变
-- 编辑器顶部是紧凑的进度条：`Review 2/5` 进度胶囊、Accept file、Reject file，以及带箭头的 Previous / Next。Document 未保存时才在胶囊旁画圆点，可见文案不含 `not saved`，可访问名称里才有。成功的 Reject 会把文件存盘，圆点随之消失。这些按钮调用同一组 `ReviewOperations` 方法。`2/5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `Reviewed: x/y` 不是同一个数
+- 新增行用很淡的方案绿色，修改行用很淡的蓝色。改过的词再用 `ComparisonManager.compareWords` 加深。行号槽是 3px 圆角条：新增绿、修改蓝、删除是红色小楔形
+- 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方：编辑器正常文字色，浅红色背景，删掉的词再加深，没有删除线。颜色优先取配色方案的 `DiffColors.DIFF_DELETED`；方案色是灰色或缺失时用浅红色回退（浅色 `0xF6E6E4`，深色 `0x3E2E2E`）。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
+- 光标或指针所在的 hunk 用 `addAfterLineEndElement` 把 Accept / Reject 放在第一行行尾，不增加行高。未聚焦的 hunk 宽度为 1，只留槽标记。点击和对应的快捷键动作都走 `ReviewOperations`，再进入 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变。Show diff 留在工具窗口
+- 编辑器底部中央是非焦点浮动胶囊，挂在编辑器组件最近的公开 `JLayeredPane` 上（`PALETTE_LAYER`）。文案是 `2 of 5`，加上 Accept file、Reject file 和 ↑ ↓。快捷键写在 tooltip 里。Document 未保存时可见文案不含 `not saved`，可访问名称里才有。成功的 Reject 会把文件存盘。`2 of 5` 是当前 pending hunk 在全部 pending hunk 中的位置，按文件路径再按偏移排序。它和工具窗口的 `3 of 8 reviewed` 不是同一个数。平台的 `FloatingToolbarProvider` 是实验 API，而且画的是自己的动作条，所以没有用它
 - **Next change** 是 Alt+Page Down，**Previous change** 是 Alt+Page Up。Alt+Shift+Up / Down 已经是“上移 / 下移当前行”，所以没有占用。到最后一个再 Next 会回到第一个
 - 标记跟着会话重算更新。接受、拒绝，或该文件不再有 pending hunk 时清掉。Stop capture 后编辑器标记和通知条都去掉；工具窗口仍保留这次会话的列表
 - 编辑器关闭时卸下该编辑器的 highlighter 和 inlay。工程关闭时宿主 `Disposable` 一起释放
@@ -272,7 +272,7 @@ Windows 上脚本默认在 `%LOCALAPPDATA%\JetBrains` 和 `%USERPROFILE%\.cache\
 
 ## Windows 手工验证
 
-下面的步骤在 GoLand **2026.2.3**（build **262.10968.67**）上做。插件 zip 用 `./gradlew buildPlugin` 生成，在 `build/distributions/ai-change-reviewer-0.7.0.zip`。不要解压。
+下面的步骤在 GoLand **2026.2.3**（build **262.10968.67**）上做。插件 zip 用 `./gradlew buildPlugin` 生成，在 `build/distributions/ai-change-reviewer-0.8.0.zip`。不要解压。
 
 1. **Settings | Plugins** → 齿轮 → **Install Plugin from Disk...**，选中该 zip，重启 GoLand。
 2. 打开一个本地 Go 项目。右侧 **AI Change Reviewer**，点 **Start**。

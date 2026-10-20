@@ -26,8 +26,10 @@ import dev.local.aichangereviewer.editor.EditorReviewKeys
 import dev.local.aichangereviewer.editor.HunkControl
 import dev.local.aichangereviewer.editor.PendingHunks
 import dev.local.aichangereviewer.editor.ReviewColors
-import dev.local.aichangereviewer.editor.ReviewBannerPanel
 import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
+import dev.local.aichangereviewer.editor.ReviewFloatingToolbar
+import dev.local.aichangereviewer.editor.ReviewTheme
+import dev.local.aichangereviewer.editor.WordSpans
 import dev.local.aichangereviewer.editor.ReviewNavigator
 import dev.local.aichangereviewer.session.ChangeFilter
 import dev.local.aichangereviewer.session.ChangeKind
@@ -137,11 +139,17 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(document(modified).getLineEndOffset(modifiedHunk.endLine2 - 1), modifiedGreen.endOffset)
         val greenAttributes = modifiedGreen.getTextAttributes(modifiedEditor.colorsScheme)
         assertNotNull(greenAttributes)
-        assertEquals(ReviewColors.addedBackground(modifiedEditor).rgb, greenAttributes!!.backgroundColor.rgb)
+        assertEquals(ReviewColors.lineTint(modifiedEditor, HunkKind.MODIFIED).rgb, greenAttributes!!.backgroundColor.rgb)
+        assertTrue(greenAttributes.backgroundColor.alpha < 255)
         assertEquals(
-            ReviewColors.addedGutter(modifiedEditor).rgb,
+            ReviewColors.modifiedGutter(modifiedEditor).rgb,
             modifiedGreen.getErrorStripeMarkColor(modifiedEditor.colorsScheme)!!.rgb,
         )
+        val words = modifiedEditor.markupModel.allHighlighters.filter {
+            it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.WORD
+        }
+        assertTrue(words.isNotEmpty())
+        assertEquals(ReviewColors.wordTint(modifiedEditor, HunkKind.MODIFIED).rgb, words.first().getTextAttributes(modifiedEditor.colorsScheme)!!.backgroundColor.rgb)
         val modifiedDeleted = deletedRenderers(modifiedEditor).single()
         assertTrue(modifiedDeleted.sourceText.contains("alpha"))
         assertFalse(document(modified).text.contains("alpha"))
@@ -202,7 +210,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(ReviewColors.deletedBackground(editor).rgb, log.fills[0].color.rgb)
         assertEquals(480, log.fills[0].width)
         assertEquals(ReviewColors.deletedGutter(editor).rgb, log.fills[1].color.rgb)
-        assertEquals(4, log.fills[1].width)
+        assertEquals(gutterBarWidth(), log.fills[1].width)
         val background = log.fills[0].color
         assertTrue(ReviewColors.reddish(background))
         assertFalse(background.rgb == Color(0x5C, 0x1F, 0x1A).rgb)
@@ -214,7 +222,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         log.fills.clear()
         gutterMark.lineMarkerRenderer!!.paint(editor, graphics, Rectangle(10, 4, 12, 18))
         assertEquals(0, log.lines)
-        assertEquals(4, log.fills.single().width)
+        assertEquals(gutterBarWidth(), log.fills.single().width)
         assertEquals(ReviewColors.deletedGutter(editor).rgb, log.fills.single().color.rgb)
         graphics.dispose()
     }
@@ -366,8 +374,8 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(banner)
         val label = findProgress(banner!!)
         assertNotNull(label)
-        assertTrue(label!!.text.startsWith("Review 3/3"))
-        assertTrue(buttonTexts(banner).containsAll(listOf("Accept file", "Reject file", "Previous", "Next")))
+        assertEquals("3 of 3", label!!.text)
+        assertTrue(buttonTexts(banner).containsAll(listOf("Accept file", "Reject file", "↑", "↓")))
 
         val wrapped = ReviewNavigator.next(project)
         assertNotNull(wrapped)
@@ -406,13 +414,13 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals("keep", modifiedDoc.text.substring(modifiedDoc.getLineStartOffset(1), modifiedDoc.getLineEndOffset(1)))
         val modifiedHunk = changeEnding("lines-modify.txt").hunks.single()
         assertEquals(modifiedDoc.getLineEndOffset(0), greens(modifiedEditor).single().endOffset)
-        assertEquals(modifiedDoc.getLineStartOffset(1), controlOffsets(modifiedEditor).single())
+        assertEquals(modifiedDoc.getLineEndOffset(0), controlOffsets(modifiedEditor).single())
         assertEquals(modifiedHunk.endLine2, 1)
 
         val insertedDoc = document(inserted)
         assertEquals(setOf(1), coveredLines(insertedEditor))
         assertEquals("b", insertedDoc.text.substring(insertedDoc.getLineStartOffset(1), insertedDoc.getLineEndOffset(1)))
-        assertEquals(insertedDoc.getLineStartOffset(2), controlOffsets(insertedEditor).single())
+        assertEquals(insertedDoc.getLineEndOffset(1), controlOffsets(insertedEditor).single())
 
         val eofDoc = document(eof)
         assertFalse(eofDoc.text.endsWith("\n"))
@@ -435,8 +443,9 @@ class EditorReviewTest : BasePlatformTestCase() {
         val adjacentEnds = greens(adjacentEditor).map { it.endOffset }.toSet()
         assertFalse(adjacentEnds.contains(adjacentDoc.getLineStartOffset(2)))
         val adjacentControls = controlOffsets(adjacentEditor)
-        assertTrue(adjacentControls.all { it <= adjacentDoc.getLineStartOffset(2) })
-        assertTrue(adjacentControls.any { it == adjacentDoc.getLineStartOffset(2) || it == adjacentDoc.textLength })
+        assertTrue(adjacentControls.isNotEmpty())
+        assertTrue(adjacentControls.all { it == adjacentDoc.getLineEndOffset(0) || it == adjacentDoc.getLineEndOffset(1) })
+        assertTrue(adjacentControls.all { it < adjacentDoc.getLineStartOffset(2) })
     }
 
     fun testBannerProgressTextIsFullyVisible() {
@@ -450,8 +459,8 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(banner)
         val label = findProgress(banner!!)
         assertNotNull(label)
-        assertEquals(ReviewBannerPanel.caption("1/1", unsaved = true), label!!.text)
-        assertTrue(label.text.startsWith("Review 1/1"))
+        assertEquals(ReviewFloatingToolbar.caption("1/1"), label!!.text)
+        assertEquals("1 of 1", label.text)
         assertFalse(label.text.contains("not saved"))
         assertTrue(label.accessibleContext.accessibleName.contains("not saved"))
 
@@ -519,9 +528,9 @@ class EditorReviewTest : BasePlatformTestCase() {
         val alpha = changeEnding("hit.txt").hunks.single { it.currentText.contains("ALPHA") }
         val renderer = controls(editor).single { it.hunkId == alpha.id }
         val boxes = renderer.layout(editor)
+        assertEquals(2, boxes.size)
         assertEquals(HunkControl.ACCEPT, renderer.controlAt(editor, boxes[0].x + 1))
         assertEquals(HunkControl.REJECT, renderer.controlAt(editor, boxes[1].x + 1))
-        assertEquals(HunkControl.DIFF, renderer.controlAt(editor, boxes[2].x + 1))
         assertNull(renderer.controlAt(editor, -1))
         val widths = editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength).map { it.widthInPixels }
         assertTrue(widths.isNotEmpty())
@@ -613,7 +622,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GREEN
     }
 
-    private fun controls(editor: Editor) = editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+    private fun controls(editor: Editor) = editor.inlayModel.getAfterLineEndElementsInRange(0, editor.document.textLength)
         .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
         .map { it.renderer as dev.local.aichangereviewer.editor.ReviewControlsRenderer }
 
@@ -671,9 +680,22 @@ class EditorReviewTest : BasePlatformTestCase() {
     }
 
     private fun controlOffsets(editor: Editor): List<Int> {
-        return editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+        return editor.inlayModel.getAfterLineEndElementsInRange(0, editor.document.textLength)
             .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
             .map { it.offset }
+    }
+
+    private fun gutterBarWidth(): Int {
+        return com.intellij.util.ui.JBUI.scale(ReviewTheme.GUTTER_PX).coerceAtLeast(2)
+    }
+
+    fun testWordSpansStayInsideTheChangedSlice() {
+        val changed = WordSpans.inAfter("alpha keep", "ALPHA keep")
+        assertTrue(changed.isNotEmpty())
+        assertTrue(changed.all { (start, end) -> start < end && end <= "alpha keep".length })
+        assertTrue(WordSpans.inBefore("alpha keep", "ALPHA keep").isNotEmpty())
+        assertTrue(WordSpans.inAfter("same", "same").isEmpty())
+        assertTrue(WordSpans.inAfter("", "added").isEmpty())
     }
 
     private fun layoutTree(component: java.awt.Component) {
@@ -825,14 +847,19 @@ private class RecordingGraphics(
     override fun copyArea(x: Int, y: Int, width: Int, height: Int, dx: Int, dy: Int) = unsupported()
     override fun clearRect(x: Int, y: Int, width: Int, height: Int) = unsupported()
     override fun drawRoundRect(x: Int, y: Int, width: Int, height: Int, arcWidth: Int, arcHeight: Int) = unsupported()
-    override fun fillRoundRect(x: Int, y: Int, width: Int, height: Int, arcWidth: Int, arcHeight: Int) = unsupported()
+    override fun fillRoundRect(x: Int, y: Int, width: Int, height: Int, arcWidth: Int, arcHeight: Int) {
+        log.fills.add(PaintFill(color, width))
+        delegate.fillRoundRect(x, y, width, height, arcWidth, arcHeight)
+    }
     override fun drawOval(x: Int, y: Int, width: Int, height: Int) = unsupported()
     override fun fillOval(x: Int, y: Int, width: Int, height: Int) = unsupported()
     override fun drawArc(x: Int, y: Int, width: Int, height: Int, startAngle: Int, arcAngle: Int) = unsupported()
     override fun fillArc(x: Int, y: Int, width: Int, height: Int, startAngle: Int, arcAngle: Int) = unsupported()
     override fun drawPolyline(xPoints: IntArray, yPoints: IntArray, nPoints: Int) = unsupported()
     override fun drawPolygon(xPoints: IntArray, yPoints: IntArray, nPoints: Int) = unsupported()
-    override fun fillPolygon(xPoints: IntArray, yPoints: IntArray, nPoints: Int) = unsupported()
+    override fun fillPolygon(xPoints: IntArray, yPoints: IntArray, nPoints: Int) {
+        delegate.fillPolygon(xPoints, yPoints, nPoints)
+    }
     override fun drawString(iterator: java.text.AttributedCharacterIterator, x: Int, y: Int) = unsupported()
     override fun drawImage(image: java.awt.Image, x: Int, y: Int, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
     override fun drawImage(image: java.awt.Image, x: Int, y: Int, width: Int, height: Int, observer: java.awt.image.ImageObserver?): Boolean = unsupported()
@@ -851,7 +878,9 @@ private class RecordingGraphics(
     override fun fill(shape: java.awt.Shape) = unsupported()
     override fun hit(rect: Rectangle, shape: java.awt.Shape, onStroke: Boolean): Boolean = unsupported()
     override fun getDeviceConfiguration(): java.awt.GraphicsConfiguration = delegate.deviceConfiguration
-    override fun setComposite(comp: java.awt.Composite) = unsupported()
+    override fun setComposite(comp: java.awt.Composite) {
+        delegate.composite = comp
+    }
     override fun setPaint(paint: java.awt.Paint) = unsupported()
     override fun setStroke(stroke: java.awt.Stroke) = unsupported()
     override fun getRenderingHint(hintKey: java.awt.RenderingHints.Key): Any? = delegate.getRenderingHint(hintKey)

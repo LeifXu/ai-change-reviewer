@@ -5,6 +5,7 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.ui.JBColor
+import dev.local.aichangereviewer.session.HunkKind
 import java.awt.Color
 import kotlin.math.max
 import kotlin.math.min
@@ -56,7 +57,11 @@ internal object ReviewColors {
     val rowHover: Color = JBColor(Color(0, 0, 0, 14), Color(255, 255, 255, 16))
     val kindAdded: Color = JBColor(Color(0x1A, 0x7F, 0x37), Color(0x3F, 0xB9, 0x50))
     val kindDeleted: Color = JBColor(Color(0xCF, 0x22, 0x2E), Color(0xF8, 0x51, 0x49))
-    val kindModified: Color = JBColor(Color(0x9A, 0x67, 0x00), Color(0xD2, 0x99, 0x22))
+    val kindModified: Color = JBColor(Color(0x1F, 0x6F, 0xEB), Color(0x79, 0xB8, 0xFF))
+    val modifiedBackgroundLight: Color = Color(0xE4, 0xEE, 0xFB)
+    val modifiedBackgroundDark: Color = Color(0x1C, 0x2A, 0x40)
+    val modifiedGutterLight: Color = Color(0x3B, 0x82, 0xF6)
+    val modifiedGutterDark: Color = Color(0x6C, 0xB6, 0xFF)
     val headerFill: Color = JBColor(Color(255, 255, 255, 210), Color(255, 255, 255, 16))
     val headerBorder: Color = JBColor(Color(0, 0, 0, 22), Color(255, 255, 255, 28))
     val chipFill: Color = JBColor(Color(0, 0, 0, 10), Color(255, 255, 255, 18))
@@ -103,6 +108,32 @@ internal object ReviewColors {
     fun addedBackground(editor: Editor): Color = green(editor, background = true)
 
     fun addedGutter(editor: Editor): Color = green(editor, background = false)
+
+    fun modifiedBackground(editor: Editor): Color {
+        return if (dark(editor)) modifiedBackgroundDark else modifiedBackgroundLight
+    }
+
+    fun modifiedGutter(editor: Editor): Color {
+        return if (dark(editor)) modifiedGutterDark else modifiedGutterLight
+    }
+
+    fun lineTint(editor: Editor, kind: HunkKind): Color {
+        val full = if (kind == HunkKind.MODIFIED) modifiedBackground(editor) else addedBackground(editor)
+        return Motion.withAlpha(full, ReviewTheme.LINE_TINT)
+    }
+
+    fun wordTint(editor: Editor, kind: HunkKind): Color {
+        val full = if (kind == HunkKind.MODIFIED) modifiedGutter(editor) else addedGutter(editor)
+        return Motion.withAlpha(full, ReviewTheme.WORD_TINT)
+    }
+
+    fun gutterFor(editor: Editor, kind: HunkKind): Color {
+        return when (kind) {
+            HunkKind.DELETED -> deletedGutter(editor)
+            HunkKind.MODIFIED -> modifiedGutter(editor)
+            HunkKind.ADDED -> addedGutter(editor)
+        }
+    }
 
     fun deletedBackground(editor: Editor): Color {
         return deletedBackgroundColor(

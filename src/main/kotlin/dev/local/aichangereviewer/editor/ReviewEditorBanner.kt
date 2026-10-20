@@ -1,284 +1,354 @@
 package dev.local.aichangereviewer.editor
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.event.CaretEvent
+import com.intellij.openapi.editor.event.CaretListener
+import com.intellij.openapi.editor.event.VisibleAreaEvent
+import com.intellij.openapi.editor.event.VisibleAreaListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.ui.EditorNotificationPanel
-import com.intellij.ui.EditorNotificationProvider
 import com.intellij.ui.HyperlinkLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.ReviewSessionService
+import java.awt.AlphaComposite
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
-import java.util.function.Function
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
 import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JLayeredPane
 import javax.swing.JPanel
+import javax.swing.SwingUtilities
 import javax.swing.Timer
 
 /**
- * Editor banner with pending-hunk progress and file-level review actions.
+ * Builds the floating review capsule.
  *
- * Progress is the caret's position among pending hunks (`Review 2/5`), not the
- * tool window's reviewed/total ledger. Reject still edits only the Document;
- * when that document is unsaved the banner says so.
- *
- * The text goes through [EditorNotificationPanel.text] so the platform's
- * notification insets keep the whole caption on screen.
+ * [com.intellij.openapi.editor.toolbar.floating.FloatingToolbarProvider] is
+ * `@ApiStatus.Experimental` and the platform paints its own action bar, so it
+ * cannot carry this capsule (progress text, radius 12, hairline, shadow).
+ * The capsule is a non-focusable child of the nearest public [JLayeredPane]
+ * above the editor component. It does not take an editor-notification row.
  */
-class ReviewEditorBannerProvider : EditorNotificationProvider {
-    override fun collectNotificationData(
-        project: Project,
-        file: VirtualFile,
-    ): Function<FileEditor, JComponent?> {
-        return Function { editor -> banner(project, file, editor) }
-    }
+object ReviewEditorBannerProvider {
+    const val PROGRESS_NAME: String = "ai.change.reviewer.progress"
 
-    companion object {
-        const val PROGRESS_NAME: String = "ai.change.reviewer.progress"
-
-        fun banner(project: Project, file: VirtualFile, editor: FileEditor): JComponent? {
-            if (project.isDisposed) {
-                return null
-            }
-            val service = project.service<ReviewSessionService>()
-            if (service.state != CaptureState.CAPTURING) {
-                return null
-            }
-            val change = service.changes.firstOrNull { it.path == file.path && it.hunks.isNotEmpty() }
-                ?: return null
-            val textEditor = editor as? TextEditor
-            val offset = textEditor?.editor?.caretModel?.offset ?: 0
-            val progress = ReviewNavigator.progressLabel(project, file.path, offset)
-            val document = textEditor?.editor?.document
-                ?: FileDocumentManager.getInstance().getDocument(file)
-            val unsaved = document != null && FileDocumentManager.getInstance().isDocumentUnsaved(document)
-            return ReviewBannerPanel(project, file.path, progress, unsaved, change.hunks.isNotEmpty())
+    fun banner(project: Project, file: VirtualFile, editor: FileEditor): JComponent? {
+        if (project.isDisposed) {
+            return null
         }
+        val service = project.service<ReviewSessionService>()
+        if (service.state != CaptureState.CAPTURING) {
+            return null
+        }
+        val change = service.changes.firstOrNull { it.path == file.path && it.hunks.isNotEmpty() }
+            ?: return null
+        val textEditor = editor as? TextEditor
+        val offset = textEditor?.editor?.caretModel?.offset ?: 0
+        val progress = ReviewNavigator.progressLabel(project, file.path, offset)
+        val document = textEditor?.editor?.document
+            ?: FileDocumentManager.getInstance().getDocument(file)
+        val unsaved = document != null && FileDocumentManager.getInstance().isDocumentUnsaved(document)
+        return ReviewFloatingToolbar(project, file.path, progress, unsaved, change.hunks.isNotEmpty())
     }
 }
 
-internal class ReviewBannerPanel(
-    private val project: Project,
-    path: String,
-    progress: String,
-    private val unsaved: Boolean,
-    filePending: Boolean,
-) : EditorNotificationPanel(Status.Info) {
-    private val fraction = BannerMath.fraction(progress)
-    private var shownFraction = fraction
-    private val barTimer = Timer(Motion.FRAME_MS) { stepBar() }
+/**
+ * Keeps one capsule over each editor that has pending hunks, and removes it
+ * with the editor. Listeners are registered on [parent] so project close
+ * drops them.
+ */
+internal object ReviewToolbarHost {
+    private val KEY = com.intellij.openapi.util.Key.create<InstalledToolbar>("ai.change.reviewer.toolbar")
 
-    init {
-        text(caption(progress, unsaved))
-        noIcon()
-        myTextLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
-        myTextLabel.foreground = ReviewColors.captionText
-        val accessible = accessibleCaption(progress, unsaved)
-        myTextLabel.accessibleContext.accessibleName = accessible
-        myTextLabel.toolTipText = if (unsaved) "Not saved" else null
-        toolTipText = if (unsaved) "Not saved" else null
-        installCaptionLayout()
-        myLinksPanel.add(PillLink("Accept file", PillTone.PRIMARY, filePending) {
-            ReviewOperations.acceptFile(project, path)
-        })
-        myLinksPanel.add(PillLink("Reject file", PillTone.NEUTRAL, filePending) {
-            ReviewOperations.rejectFile(project, path)
-        })
-        val navigation = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
-        navigation.isOpaque = false
-        navigation.border = JBUI.Borders.emptyLeft(10)
-        navigation.add(PillLink("Previous", PillTone.SEGMENT_FIRST, true) { ReviewOperations.previous(project) })
-        navigation.add(PillLink("Next", PillTone.SEGMENT_LAST, true) { ReviewOperations.next(project) })
-        myLinksPanel.add(navigation)
-        (myLinksPanel.layout as? FlowLayout)?.hgap = JBUI.scale(8)
-        barTimer.isRepeats = true
-        applyChrome()
+    fun sync(project: Project, editor: Editor, parent: Disposable) {
+        if (editor.isDisposed || project.isDisposed) {
+            return
+        }
+        val path = editor.virtualFile?.path
+            ?: FileDocumentManager.getInstance().getFile(editor.document)?.path
+        val service = project.service<ReviewSessionService>()
+        val installed = editor.getUserData(KEY)
+        if (path == null) {
+            installed?.let { detach(editor, it) }
+            return
+        }
+        val show = service.state == CaptureState.CAPTURING &&
+            service.changes.any { it.path == path && it.hunks.isNotEmpty() }
+        if (!show) {
+            installed?.let { detach(editor, it) }
+            return
+        }
+        val bar = installed?.bar ?: install(project, editor, path, parent)
+        bar.refresh(project, editor, path)
     }
 
-    override fun updateUI() {
-        super.updateUI()
-        applyChrome()
+    fun hide(editor: Editor) {
+        editor.getUserData(KEY)?.let { detach(editor, it) }
     }
 
-    override fun addNotify() {
-        super.addNotify()
-        if (MotionGate.active(project) && shownFraction < fraction) {
-            shownFraction = 0f
-            barTimer.start()
+    fun refreshOpen(project: Project) {
+        if (project.isDisposed) {
+            return
+        }
+        for (editor in com.intellij.openapi.editor.EditorFactory.getInstance().editorList) {
+            if (editor.project == project) {
+                editor.getUserData(KEY)?.bar?.refreshFromCaret(project, editor)
+            }
         }
     }
 
-    override fun removeNotify() {
-        barTimer.stop()
-        super.removeNotify()
+    private fun install(project: Project, editor: Editor, path: String, parent: Disposable): ReviewFloatingToolbar {
+        val bar = ReviewFloatingToolbar(project, path, "0/0", unsaved = false, enabled = true)
+        val installed = InstalledToolbar(bar)
+        editor.putUserData(KEY, installed)
+        val anchor = editor.component
+        val mover = object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) = place(editor, bar)
+            override fun componentMoved(event: ComponentEvent) = place(editor, bar)
+        }
+        val hierarchy = HierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
+                attachLayer(editor, bar)
+                place(editor, bar)
+            }
+        }
+        val visible = VisibleAreaListener { _: VisibleAreaEvent -> place(editor, bar) }
+        val caret = object : CaretListener {
+            override fun caretPositionChanged(event: CaretEvent) {
+                bar.refreshFromCaret(project, editor)
+            }
+        }
+        anchor.addComponentListener(mover)
+        anchor.addHierarchyListener(hierarchy)
+        editor.scrollingModel.addVisibleAreaListener(visible)
+        editor.caretModel.addCaretListener(caret)
+        installed.mover = mover
+        installed.hierarchy = hierarchy
+        installed.visible = visible
+        installed.caret = caret
+        Disposer.register(parent) { detach(editor, installed) }
+        attachLayer(editor, bar)
+        place(editor, bar)
+        return bar
+    }
+
+    private fun attachLayer(editor: Editor, bar: ReviewFloatingToolbar) {
+        if (bar.parent != null || editor.isDisposed) {
+            return
+        }
+        val layered = SwingUtilities.getAncestorOfClass(JLayeredPane::class.java, editor.component) as? JLayeredPane
+            ?: return
+        layered.add(bar, Integer.valueOf(JLayeredPane.PALETTE_LAYER))
+        bar.reveal()
+    }
+
+    private fun place(editor: Editor, bar: ReviewFloatingToolbar) {
+        val layered = bar.parent as? JLayeredPane ?: return
+        if (editor.isDisposed) {
+            return
+        }
+        val anchor = editor.component
+        val bounds = SwingUtilities.convertRectangle(anchor.parent, anchor.bounds, layered)
+        val size = bar.preferredSize
+        val margin = JBUI.scale(ReviewTheme.SPACE_LG)
+        val x = bounds.x + (bounds.width - size.width) / 2
+        val y = bounds.y + bounds.height - size.height - margin
+        bar.setBounds(x.coerceAtLeast(bounds.x), y.coerceAtLeast(bounds.y), size.width, size.height)
+        layered.revalidate()
+        bar.repaint()
+    }
+
+    private fun detach(editor: Editor, installed: InstalledToolbar) {
+        if (editor.getUserData(KEY) !== installed) {
+            return
+        }
+        editor.putUserData(KEY, null)
+        val anchor = if (editor.isDisposed) null else editor.component
+        installed.mover?.let { anchor?.removeComponentListener(it) }
+        installed.hierarchy?.let { anchor?.removeHierarchyListener(it) }
+        if (!editor.isDisposed) {
+            installed.visible?.let { editor.scrollingModel.removeVisibleAreaListener(it) }
+            installed.caret?.let { editor.caretModel.removeCaretListener(it) }
+        }
+        installed.bar.stopMotion()
+        val parent = installed.bar.parent
+        parent?.remove(installed.bar)
+        parent?.repaint()
+    }
+
+    private class InstalledToolbar(val bar: ReviewFloatingToolbar) {
+        var mover: ComponentAdapter? = null
+        var hierarchy: HierarchyListener? = null
+        var visible: VisibleAreaListener? = null
+        var caret: CaretListener? = null
+    }
+}
+
+/**
+ * Bottom-center capsule: chevrons, "2 of 5", primary Accept file, quiet Reject file.
+ */
+internal class ReviewFloatingToolbar(
+    private val project: Project,
+    private var path: String,
+    progress: String,
+    unsaved: Boolean,
+    enabled: Boolean,
+) : JPanel(FlowLayout(FlowLayout.CENTER, JBUI.scale(ReviewTheme.SPACE_SM), 0)) {
+    private val progressLabel = JLabel()
+    private val previous = PillLink("↑", PillTone.SEGMENT_FIRST, true) { ReviewOperations.previous(project) }
+    private val next = PillLink("↓", PillTone.SEGMENT_LAST, true) { ReviewOperations.next(project) }
+    private val accept = PillLink("Accept file", PillTone.PRIMARY, enabled) { ReviewOperations.acceptFile(project, path) }
+    private val reject = PillLink("Reject file", PillTone.NEUTRAL, enabled) { ReviewOperations.rejectFile(project, path) }
+    private var shown = 1f
+    private var shownTarget = 1f
+    private val timer = Timer(Motion.FRAME_MS) { stepReveal() }
+
+    init {
+        isOpaque = false
+        isFocusable = false
+        border = JBUI.Borders.empty(ReviewTheme.SPACE_SM, ReviewTheme.SPACE_MD)
+        progressLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
+        progressLabel.font = ReviewTheme.semibold()
+        progressLabel.foreground = ReviewColors.captionText
+        previous.toolTipText = shortcutTip("Previous change", ReviewActionIds.PREVIOUS_CHANGE)
+        next.toolTipText = shortcutTip("Next change", ReviewActionIds.NEXT_CHANGE)
+        accept.toolTipText = shortcutTip("Accept file", ReviewActionIds.ACCEPT_FILE)
+        reject.toolTipText = shortcutTip("Reject file", ReviewActionIds.REJECT_FILE)
+        add(previous)
+        add(next)
+        add(progressLabel)
+        add(accept)
+        add(reject)
+        apply(progress, unsaved, enabled)
+        for (child in components) {
+            (child as? JComponent)?.isFocusable = false
+        }
+    }
+
+    fun refresh(project: Project, editor: Editor, filePath: String) {
+        path = filePath
+        val offset = editor.caretModel.offset
+        val progress = ReviewNavigator.progressLabel(project, filePath, offset)
+        val unsaved = FileDocumentManager.getInstance().isDocumentUnsaved(editor.document)
+        val pending = project.service<ReviewSessionService>().changes
+            .any { it.path == filePath && it.hunks.isNotEmpty() }
+        apply(progress, unsaved, pending)
+        revalidate()
+    }
+
+    fun refreshFromCaret(project: Project, editor: Editor) {
+        val filePath = editor.virtualFile?.path ?: path
+        refresh(project, editor, filePath)
+    }
+
+    fun reveal() {
+        if (!MotionGate.active(project)) {
+            shown = 1f
+            return
+        }
+        shown = 0f
+        shownTarget = 1f
+        if (!timer.isRunning) {
+            timer.start()
+        }
+        repaint()
+    }
+
+    fun stopMotion() {
+        timer.stop()
     }
 
     override fun getPreferredSize(): Dimension {
-        val labelComponent = myTextLabel
-        val linksComponent = myLinksPanel
-        if (labelComponent == null || linksComponent == null) {
-            return super.getPreferredSize()
-        }
-        val label = labelComponent.preferredSize
-        val links = linksComponent.preferredSize
-        val gap = JBUI.scale(8)
-        val width = insets.left + insets.right + label.width + gap + links.width
-        val height = insets.top + insets.bottom + label.height + JBUI.scale(6) + links.height
-        return Dimension(width, height)
+        val base = super.getPreferredSize()
+        return Dimension(base.width.coerceAtLeast(JBUI.scale(280)), base.height.coerceAtLeast(JBUI.scale(40)))
     }
 
-    override fun doLayout() {
-        super.doLayout()
-        val label = myTextLabel ?: return
-        val holder = label.parent ?: return
-        if (holder == this) {
-            return
+    override fun paint(graphics: Graphics) {
+        val canvas = graphics.create() as Graphics2D
+        try {
+            val amount = shown.coerceIn(0f, 1f)
+            val slide = ((1f - Motion.easeOutCubic(amount)) * JBUI.scale(ReviewTheme.ENTER_SLIDE_PX)).toInt()
+            canvas.translate(0, slide)
+            if (amount < 0.999f) {
+                canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, amount)
+            }
+            super.paint(canvas)
+        } finally {
+            canvas.dispose()
         }
-        val contentWidth = (width - insets.left - insets.right).coerceAtLeast(1)
-        val contentHeight = (height - insets.top - insets.bottom).coerceAtLeast(1)
-        holder.setBounds(insets.left, insets.top, contentWidth, contentHeight)
-        holder.doLayout()
-    }
-
-    override fun getBackground(): java.awt.Color {
-        return UIUtil.getPanelBackground()
     }
 
     override fun paintComponent(graphics: Graphics) {
         val canvas = graphics.create() as Graphics2D
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val arc = JBUI.scale(16)
-            val inset = JBUI.scale(4)
+            val arc = JBUI.scale(ReviewTheme.RADIUS_LG)
+            val shadow = JBUI.scale(ReviewTheme.SPACE_XS)
+            canvas.color = Motion.withAlpha(UIUtil.getPanelBackground().darker(), 0.10f)
+            canvas.fillRoundRect(shadow, shadow + 2, width - shadow, height - shadow - 1, arc, arc)
+            canvas.color = Motion.withAlpha(UIUtil.getPanelBackground(), ReviewTheme.SURFACE_ALPHA)
+            canvas.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
             canvas.color = ReviewColors.barBorder
-            canvas.fillRoundRect(inset, inset + JBUI.scale(1), width - inset * 2, height - inset * 2, arc, arc)
-            canvas.color = ReviewColors.barFill
-            canvas.fillRoundRect(inset, inset, width - inset * 2, height - inset * 2 - JBUI.scale(1), arc, arc)
-            val label = myTextLabel
-            if (label != null && label.width > 0) {
-                val holderX = label.parent?.takeIf { it != this }?.x ?: 0
-                val holderY = label.parent?.takeIf { it != this }?.y ?: 0
-                val pillX = holderX + label.x - JBUI.scale(8)
-                val pillH = (label.height - JBUI.scale(2)).coerceAtLeast(JBUI.scale(18))
-                val pillY = holderY + label.y + (label.height - pillH) / 2
-                val pillW = label.width + JBUI.scale(16)
-                canvas.color = ReviewColors.chipFill
-                canvas.fillRoundRect(pillX, pillY, pillW, pillH, pillH, pillH)
-            }
-            val trackHeight = JBUI.scale(3)
-            val trackY = height - inset - trackHeight - JBUI.scale(3)
-            val trackX = JBUI.scale(16)
-            val trackWidth = (width - trackX * 2).coerceAtLeast(1)
-            canvas.color = ReviewColors.barTrack
-            canvas.fillRoundRect(trackX, trackY, trackWidth, trackHeight, trackHeight, trackHeight)
-            val filled = (trackWidth * shownFraction.coerceIn(0f, 1f)).toInt()
-            if (filled > 0) {
-                canvas.color = ReviewColors.barProgress
-                canvas.fillRoundRect(trackX, trackY, filled.coerceAtMost(trackWidth), trackHeight, trackHeight, trackHeight)
-            }
+            canvas.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
         } finally {
             canvas.dispose()
         }
     }
 
-    override fun paintChildren(graphics: Graphics) {
-        super.paintChildren(graphics)
-        if (!unsaved) {
-            return
-        }
-        val canvas = graphics.create() as Graphics2D
-        try {
-            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val diameter = JBUI.scale(7)
-            val anchorX = (myTextLabel.parent?.takeIf { it != this }?.x ?: 0) + myTextLabel.x
-            val anchorY = (myTextLabel.parent?.takeIf { it != this }?.y ?: 0) + myTextLabel.y
-            val x = (anchorX - diameter - JBUI.scale(4)).coerceAtLeast(JBUI.scale(6))
-            val y = anchorY + (myTextLabel.height - diameter) / 2
-            canvas.color = ReviewColors.unsavedDot
-            canvas.fillOval(x, y, diameter, diameter)
-        } finally {
-            canvas.dispose()
-        }
+    private fun apply(progress: String, unsaved: Boolean, enabled: Boolean) {
+        progressLabel.text = caption(progress)
+        progressLabel.foreground = ReviewColors.captionText
+        val accessible = accessibleCaption(progress, unsaved)
+        progressLabel.accessibleContext.accessibleName = accessible
+        progressLabel.toolTipText = if (unsaved) "Not saved" else null
+        accept.isEnabled = enabled
+        reject.isEnabled = enabled
     }
 
-    private fun installCaptionLayout() {
-        val holder = myTextLabel.parent as? JComponent ?: return
-        val caption = myTextLabel
-        holder.layout = object : java.awt.LayoutManager {
-            override fun addLayoutComponent(name: String?, comp: java.awt.Component?) = Unit
-
-            override fun removeLayoutComponent(comp: java.awt.Component?) = Unit
-
-            override fun preferredLayoutSize(parent: java.awt.Container): Dimension = caption.preferredSize
-
-            override fun minimumLayoutSize(parent: java.awt.Container): Dimension = Dimension(0, 0)
-
-            override fun layoutContainer(parent: java.awt.Container) {
-                val links = myLinksPanel
-                val captionSize = caption.preferredSize
-                val linksSize = links?.preferredSize ?: Dimension(0, 0)
-                val gap = JBUI.scale(8)
-                var icon = 0
-                for (child in parent.components) {
-                    if (child == caption || child == links || !child.isVisible) {
-                        continue
-                    }
-                    val size = child.preferredSize
-                    child.setBounds(icon, 0, size.width, captionSize.height)
-                    icon += size.width + JBUI.scale(4)
-                }
-                val sideBySide = icon + captionSize.width + gap + linksSize.width <= parent.width
-                if (sideBySide) {
-                    val row = parent.height.coerceAtLeast(captionSize.height)
-                    caption.setBounds(icon, 0, captionSize.width, row)
-                    links?.setBounds(parent.width - linksSize.width, 0, linksSize.width, row)
-                } else {
-                    val captionWidth = (parent.width - icon).coerceAtLeast(captionSize.width)
-                    caption.setBounds(icon, 0, captionWidth, captionSize.height)
-                    links?.setBounds(
-                        0,
-                        captionSize.height + JBUI.scale(4),
-                        minOf(linksSize.width, parent.width),
-                        linksSize.height,
-                    )
-                }
-            }
-        }
-    }
-
-    private fun applyChrome() {
-        isOpaque = false
-        border = JBUI.Borders.empty(8, 16, 12, 14)
-    }
-
-    private fun stepBar() {
-        val step = 16f / Motion.ENTER_MS
-        shownFraction = (shownFraction + (fraction - shownFraction).coerceAtMost(step * 2f)).coerceAtMost(fraction)
-        if (shownFraction >= fraction - 0.01f) {
-            shownFraction = fraction
-            barTimer.stop()
+    private fun stepReveal() {
+        shown = (shown + 16f / Motion.ENTER_MS).coerceAtMost(shownTarget)
+        if (shown >= shownTarget - 0.01f) {
+            shown = shownTarget
+            timer.stop()
         }
         repaint()
     }
 
     companion object {
-        fun caption(progress: String, unsaved: Boolean = false): String {
-            return "Review $progress"
+        fun caption(progress: String): String {
+            val match = Regex("""(\d+)\s*/\s*(\d+)""").find(progress)
+            if (match != null) {
+                return "${match.groupValues[1]} of ${match.groupValues[2]}"
+            }
+            return progress
         }
 
         fun accessibleCaption(progress: String, unsaved: Boolean): String {
             val shown = caption(progress)
             return if (unsaved) "$shown, not saved" else shown
+        }
+
+        private fun shortcutTip(label: String, actionId: String): String {
+            val shortcut = KeymapUtil.getFirstKeyboardShortcutText(actionId)
+            return if (shortcut.isBlank()) label else "$label ($shortcut)"
         }
     }
 }
@@ -291,8 +361,7 @@ internal enum class PillTone {
 }
 
 /**
- * Hyperlink used by the editor banner so existing tests can still [HyperlinkLabel.doClick].
- * The paint is a capsule; Accept file is the primary action.
+ * Compact link painted as a capsule. [HyperlinkLabel.doClick] stays the test hook.
  */
 internal class PillLink(
     text: String,
@@ -307,8 +376,9 @@ internal class PillLink(
     init {
         isEnabled = enabled
         isOpaque = false
+        isFocusable = false
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
+        font = if (tone == PillTone.PRIMARY) ReviewTheme.semibold() else ReviewTheme.regular()
         addHyperlinkListener {
             if (isEnabled) {
                 run()
@@ -332,80 +402,44 @@ internal class PillLink(
     }
 
     override fun getPreferredSize(): Dimension {
-        if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) {
-            val side = JBUI.scale(28)
-            return Dimension(side, side)
-        }
         val base = super.getPreferredSize()
-        return Dimension(base.width + JBUI.scale(16), maxOf(base.height + JBUI.scale(8), JBUI.scale(28)))
+        val pad = if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) {
+            JBUI.scale(28)
+        } else {
+            base.width + JBUI.scale(ReviewTheme.SPACE_LG)
+        }
+        return Dimension(pad.coerceAtLeast(JBUI.scale(28)), JBUI.scale(26))
     }
 
-    override fun removeNotify() {
-        hoverTimer.stop()
-        super.removeNotify()
-    }
-
-    override fun paintComponent(graphics: Graphics) {
+    override fun paint(graphics: Graphics) {
         val canvas = graphics.create() as Graphics2D
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-            val y = JBUI.scale(2)
-            val pillHeight = (height - JBUI.scale(4)).coerceAtLeast(1)
-            val arc = pillHeight
+            val arc = JBUI.scale(ReviewTheme.RADIUS_SM)
             val fill = when (tone) {
                 PillTone.PRIMARY -> Motion.mix(ReviewColors.acceptFill, ReviewColors.acceptFillHover, hover)
                 PillTone.NEUTRAL -> Motion.mix(ReviewColors.rejectFill, ReviewColors.rejectFillHover, hover)
-                PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> Motion.mix(ReviewColors.segmentFill, ReviewColors.segmentFillHover, hover)
+                else -> Motion.mix(ReviewColors.segmentFill, ReviewColors.segmentFillHover, hover)
             }
             canvas.color = fill
-            when (tone) {
-                PillTone.SEGMENT_FIRST -> canvas.fillRoundRect(0, y, width + arc, pillHeight, arc, arc)
-                PillTone.SEGMENT_LAST -> canvas.fillRoundRect(-arc, y, width + arc, pillHeight, arc, arc)
-                else -> canvas.fillRoundRect(0, y, width - 1, pillHeight, arc, arc)
-            }
-            canvas.color = ReviewColors.pillBorder
-            when (tone) {
-                PillTone.SEGMENT_FIRST -> {
-                    canvas.drawRoundRect(0, y, width + arc, pillHeight - 1, arc, arc)
-                    canvas.drawLine(width - 1, y + JBUI.scale(4), width - 1, y + pillHeight - JBUI.scale(4))
-                }
-                PillTone.SEGMENT_LAST -> canvas.drawRoundRect(-arc, y, width + arc - 1, pillHeight - 1, arc, arc)
-                else -> canvas.drawRoundRect(0, y, width - 2, pillHeight - 1, arc, arc)
+            canvas.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+            if (tone == PillTone.PRIMARY || hover > 0.05f) {
+                canvas.color = ReviewColors.pillBorder
+                canvas.drawRoundRect(0, 0, width - 2, height - 2, arc, arc)
             }
             canvas.font = font
             canvas.color = when (tone) {
                 PillTone.PRIMARY -> ReviewColors.acceptText
-                PillTone.NEUTRAL -> Motion.mix(ReviewColors.rejectText, ReviewColors.rejectTextHover, hover)
-                PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> ReviewColors.ghostText
+                else -> ReviewColors.captionText
             }
-            if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) {
-                paintChevron(canvas, y, pillHeight, tone == PillTone.SEGMENT_FIRST)
-            } else {
-                val metrics = canvas.fontMetrics
-                val label = text.orEmpty()
-                val textX = (width - metrics.stringWidth(label)) / 2
-                val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-                canvas.drawString(label, textX, textY)
-            }
+            val label = text.orEmpty()
+            val metrics = canvas.fontMetrics
+            val textX = (width - metrics.stringWidth(label)) / 2
+            val textY = (height - metrics.height) / 2 + metrics.ascent
+            canvas.drawString(label, textX, textY)
         } finally {
             canvas.dispose()
-        }
-    }
-
-    private fun paintChevron(canvas: Graphics2D, y: Int, pillHeight: Int, pointsLeft: Boolean) {
-        val midY = y + pillHeight / 2
-        val midX = width / 2
-        val reach = JBUI.scale(4)
-        val rise = JBUI.scale(4)
-        val weight = maxOf(1.25f, JBUI.scale(1).toFloat())
-        canvas.stroke = java.awt.BasicStroke(weight, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
-        if (pointsLeft) {
-            canvas.drawLine(midX + reach / 2, midY - rise, midX - reach / 2, midY)
-            canvas.drawLine(midX - reach / 2, midY, midX + reach / 2, midY + rise)
-        } else {
-            canvas.drawLine(midX - reach / 2, midY - rise, midX + reach / 2, midY)
-            canvas.drawLine(midX + reach / 2, midY, midX - reach / 2, midY + rise)
         }
     }
 
@@ -416,5 +450,10 @@ internal class PillLink(
             hoverTimer.stop()
         }
         repaint()
+    }
+
+    override fun removeNotify() {
+        hoverTimer.stop()
+        super.removeNotify()
     }
 }

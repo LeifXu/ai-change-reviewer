@@ -7,6 +7,7 @@ internal object EditorReviewKeys {
     val ROLE: Key<String> = Key.create("ai.change.reviewer.role")
 
     const val GREEN: String = "green"
+    const val WORD: String = "word"
     const val GUTTER: String = "gutter"
     const val DELETED: String = "deleted"
     const val CONTROLS: String = "controls"

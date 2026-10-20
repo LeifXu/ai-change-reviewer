@@ -26,6 +26,25 @@ internal object Motion {
         return 1f - remaining * remaining * remaining
     }
 
+    fun easeInCubic(t: Float): Float {
+        val clamped = t.coerceIn(0f, 1f)
+        return clamped * clamped * clamped
+    }
+
+    /**
+     * Ease-out with a small overshoot that settles at 1.
+     * Used for progress so the bar arrives instead of stopping dead.
+     */
+    fun spring(t: Float): Float {
+        val clamped = t.coerceIn(0f, 1f)
+        val overshoot = 1.06f
+        val raw = overshoot * easeOutCubic(clamped)
+        if (clamped >= 0.82f) {
+            return Motion.mix(raw, 1f, (clamped - 0.82f) / 0.18f)
+        }
+        return raw.coerceAtMost(overshoot)
+    }
+
     fun unit(elapsedMs: Long, durationMs: Int): Float {
         if (durationMs <= 0) {
             return 1f
@@ -240,7 +259,7 @@ internal class HighlightMotion {
 
 /** Parses `Review 2/5` style labels into a 0..1 bar fraction. */
 internal object BannerMath {
-    private val fractionPattern = Regex("""(\d+)\s*/\s*(\d+)""")
+    private val fractionPattern = Regex("""(\d+)\s*(?:/|of)\s*(\d+)""")
 
     fun fraction(progress: String): Float {
         val match = fractionPattern.find(progress) ?: return 0f

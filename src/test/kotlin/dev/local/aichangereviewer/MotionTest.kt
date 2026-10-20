@@ -113,6 +113,7 @@ class MotionTest {
     @Test
     fun bannerFractionReadsReviewProgress() {
         assertEquals(0.4f, BannerMath.fraction("Review 2/5"), 0.001f)
+        assertEquals(0.4f, BannerMath.fraction("2 of 5"), 0.001f)
         assertEquals(1f, BannerMath.fraction("1/1"), 0.001f)
         assertEquals(0f, BannerMath.fraction("Review"), 0.001f)
         assertEquals(0f, BannerMath.fraction("0/0"), 0.001f)

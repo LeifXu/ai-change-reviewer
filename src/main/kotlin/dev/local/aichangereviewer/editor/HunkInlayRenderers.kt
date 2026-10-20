@@ -33,6 +33,7 @@ internal enum class HunkControl {
  */
 internal class DeletedLinesRenderer(
     val sourceText: String,
+    private val emphasis: List<Pair<Int, Int>> = emptyList(),
 ) : EditorCustomElementRenderer {
     val lines: List<String> = visualLines(sourceText)
 
@@ -78,7 +79,8 @@ internal class DeletedLinesRenderer(
             canvas.color = ReviewColors.deletedBackground(editor)
             canvas.fillRect(targetRegion.x, targetRegion.y, span, targetRegion.height)
             canvas.color = ReviewColors.deletedGutter(editor)
-            canvas.fillRect(targetRegion.x, targetRegion.y, 4, targetRegion.height)
+            val bar = JBUI.scale(ReviewTheme.GUTTER_PX).coerceAtLeast(2)
+            canvas.fillRoundRect(targetRegion.x, targetRegion.y, bar, targetRegion.height, bar, bar)
             canvas.font = editor.colorsScheme.getFont(EditorFontType.PLAIN)
             // Normal editor text on the red fill. textAttributes is ignored on
             // purpose: a strikeout effect from the caret line must not cross the deleted text.
@@ -87,15 +89,47 @@ internal class DeletedLinesRenderer(
             val lineHeight = editor.lineHeight.coerceAtLeast(16)
             val textWidth = (span - 20).coerceAtLeast(8)
             var baseline = targetRegion.y + metrics.ascent + ((lineHeight - metrics.height) / 2).coerceAtLeast(0)
+            var consumed = 0
             for (line in lines) {
                 if (baseline > targetRegion.y + targetRegion.height) {
                     break
                 }
+                paintEmphasis(canvas, metrics, targetRegion.x + 12, baseline, line, consumed)
+                canvas.color = ReviewColors.deletedForeground(editor)
                 canvas.drawString(InlayPaint.fit(metrics, line, textWidth), targetRegion.x + 12, baseline)
+                consumed += line.length + 1
                 baseline += lineHeight
             }
         } finally {
             canvas.dispose()
+        }
+    }
+
+    private fun paintEmphasis(
+        canvas: Graphics2D,
+        metrics: FontMetrics,
+        x: Int,
+        baseline: Int,
+        line: String,
+        lineStart: Int,
+    ) {
+        if (emphasis.isEmpty() || line.isEmpty()) {
+            return
+        }
+        val lineEnd = lineStart + line.length
+        canvas.color = Motion.withAlpha(ReviewColors.kindDeleted, 0.28f)
+        for ((start, end) in emphasis) {
+            val localStart = start.coerceAtLeast(lineStart) - lineStart
+            val localEnd = end.coerceAtMost(lineEnd) - lineStart
+            if (localEnd <= localStart || localStart >= line.length) {
+                continue
+            }
+            val prefix = line.substring(0, localStart.coerceAtMost(line.length))
+            val slice = line.substring(localStart, localEnd.coerceAtMost(line.length))
+            val left = x + metrics.stringWidth(prefix)
+            val width = metrics.stringWidth(slice).coerceAtLeast(1)
+            val top = baseline - metrics.ascent
+            canvas.fillRect(left, top, width, metrics.height)
         }
     }
 
@@ -165,16 +199,21 @@ internal class ReviewControlsRenderer(
 
     fun layout(editor: Editor): List<ControlBox> {
         val metrics = metrics(editor)
-        var x = JBUI.scale(8)
+        var x = JBUI.scale(4)
         val boxes = ArrayList<ControlBox>(LABELS.size)
-        val pad = JBUI.scale(12)
+        val pad = JBUI.scale(10)
         for ((control, label) in LABELS) {
-            val minWidth = if (control == HunkControl.DIFF) JBUI.scale(64) else JBUI.scale(56)
-            val width = maxOf(minWidth, metrics.stringWidth(label) + pad * 2)
+            val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
+            val width = maxOf(JBUI.scale(52), metrics.stringWidth(shown) + pad * 2)
             boxes.add(ControlBox(control, x, width))
             x += width + JBUI.scale(GAP)
         }
         return boxes
+    }
+
+    private fun acceptLabel(): String {
+        val shortcut = KeymapUtil.getFirstKeyboardShortcutText(actionId(HunkControl.ACCEPT))
+        return if (shortcut.isBlank()) "Accept" else "Accept $shortcut"
     }
 
     fun controlAt(editor: Editor, relativeX: Int): HunkControl? {
@@ -182,7 +221,11 @@ internal class ReviewControlsRenderer(
     }
 
     fun tooltip(control: HunkControl): String {
-        val label = LABELS.first { it.first == control }.second
+        val label = when (control) {
+            HunkControl.ACCEPT -> "Accept"
+            HunkControl.REJECT -> "Reject"
+            HunkControl.DIFF -> "Show diff"
+        }
         val shortcut = KeymapUtil.getFirstKeyboardShortcutText(actionId(control))
         return if (shortcut.isBlank()) label else "$label ($shortcut)"
     }
@@ -196,11 +239,16 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        return InlayPaint.SCROLL_NEUTRAL
+        if (!expanded) {
+            return InlayPaint.SCROLL_NEUTRAL
+        }
+        val boxes = layout(inlay.editor)
+        val last = boxes.lastOrNull() ?: return InlayPaint.SCROLL_NEUTRAL
+        return last.x + last.width + JBUI.scale(4)
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
-        return maxOf(inlay.editor.lineHeight + JBUI.scale(8), JBUI.scale(32))
+        return inlay.editor.lineHeight.coerceAtLeast(1)
     }
 
     override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
@@ -217,8 +265,7 @@ internal class ReviewControlsRenderer(
             val metrics = canvas.fontMetrics
             val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
-            if (!expanded) {
-                paintSummary(canvas, metrics, targetRegion.x + JBUI.scale(8), y, pillHeight)
+            if (!expanded || reveal < 0.04f) {
                 return
             }
             val boxes = layout(editor)
@@ -236,9 +283,10 @@ internal class ReviewControlsRenderer(
                     canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
                 }
                 canvas.color = ReviewColors.pillText(control, hoverAmount)
-                val textX = x + (box.width - metrics.stringWidth(label)) / 2
+                val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
+                val textX = x + (box.width - metrics.stringWidth(shown)) / 2
                 val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-                canvas.drawString(label, textX, textY)
+                canvas.drawString(shown, textX, textY)
             }
         } finally {
             canvas.dispose()
@@ -249,27 +297,12 @@ internal class ReviewControlsRenderer(
         return editor.contentComponent.getFontMetrics(buttonFont(editor))
     }
 
-    private fun paintSummary(canvas: Graphics2D, metrics: FontMetrics, x: Int, y: Int, pillHeight: Int) {
-        val label = "Review"
-        val width = metrics.stringWidth(label) + JBUI.scale(22)
-        val arc = pillHeight
-        canvas.color = ReviewColors.segmentFill
-        canvas.fillRoundRect(x, y, width, pillHeight, arc, arc)
-        val dot = JBUI.scale(6)
-        canvas.color = ReviewColors.captureDot
-        canvas.fillOval(x + JBUI.scale(8), y + (pillHeight - dot) / 2, dot, dot)
-        canvas.color = ReviewColors.mutedText
-        val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-        canvas.drawString(label, x + JBUI.scale(18), textY)
-    }
-
     companion object {
         private const val GAP: Int = 6
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         val LABELS: List<Pair<HunkControl, String>> = listOf(
             HunkControl.ACCEPT to "Accept",
             HunkControl.REJECT to "Reject",
-            HunkControl.DIFF to "Show diff",
         )
 
         fun buttonFont(editor: Editor): Font {
@@ -291,6 +324,39 @@ internal class ReviewControlsRenderer(
  * Block inlays report a neutral width so they do not widen the editor.
  * Painting still covers the visible content component.
  */
+/**
+ * 3px rounded gutter bar. Deletions add a small wedge above the bar.
+ * [scale] shrinks the bar toward the vertical center while a hunk resolves.
+ */
+internal class GutterMark(
+    private val color: java.awt.Color,
+    private val wedge: Boolean,
+) : com.intellij.openapi.editor.markup.LineMarkerRenderer {
+    var scale: Float = 1f
+
+    override fun paint(editor: Editor, graphics: Graphics, rectangle: Rectangle) {
+        val canvas = graphics.create() as Graphics2D
+        try {
+            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            val amount = scale.coerceIn(0.05f, 1f)
+            val full = rectangle.height.coerceAtLeast(1)
+            val height = (full * amount).toInt().coerceAtLeast(1)
+            val y = rectangle.y + (full - height) / 2
+            val bar = JBUI.scale(ReviewTheme.GUTTER_PX).coerceAtMost(rectangle.width.coerceAtLeast(1)).coerceAtLeast(2)
+            canvas.color = color
+            canvas.fillRoundRect(rectangle.x, y, bar, height, bar, bar)
+            if (wedge) {
+                val tip = JBUI.scale(7).coerceAtMost(rectangle.width)
+                val xs = intArrayOf(rectangle.x, rectangle.x + tip, rectangle.x)
+                val ys = intArrayOf(y, y, y + tip.coerceAtMost(height))
+                canvas.fillPolygon(xs, ys, 3)
+            }
+        } finally {
+            canvas.dispose()
+        }
+    }
+}
+
 internal object InlayPaint {
     const val SCROLL_NEUTRAL: Int = 1
 

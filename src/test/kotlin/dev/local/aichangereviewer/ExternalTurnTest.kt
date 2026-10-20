@@ -70,6 +70,12 @@ class ExternalTurnTest : BasePlatformTestCase() {
         assertTrue(text.contains("changed"))
     }
 
+    fun testZeroFileTurnDoesNotSayZeroFilesChanged() {
+        assertEquals("Codex finished · no new changes", ReviewBalloons.turnText("codex", 0, 0))
+        assertEquals("Codex finished · 2 files changed", ReviewBalloons.turnText("codex", 2, 4))
+        assertFalse(ReviewBalloons.turnText("codex", 0, 0).contains("0 file"))
+    }
+
     fun testTurnWithoutCaptureDoesNotCreateASession() {
         val service = project.service<ReviewSessionService>()
         assertEquals(CaptureState.IDLE, service.state)

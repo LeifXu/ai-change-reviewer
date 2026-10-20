@@ -66,12 +66,15 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val turnsLabel = JBLabel()
     private val visualProgress = JBLabel()
     private val captureDot = CaptureDot()
-    private val progressRing = ProgressRing()
+    private val progressBar = ThinProgress()
     private val statusChip = StatusChip()
     private val captureButton = PillButton("Start", emphasized = true)
     private var barValue = 0
     private var barTarget = 0
     private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
+    private var hunksExpanded = true
+    private var splitTarget = 0.42f
+    private var filePressWasSelected = false
     private val listModel = DefaultListModel<String>()
     private val changeList = JBList(listModel)
     private val hunkModel = DefaultListModel<String>()
@@ -130,13 +133,13 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         changeList.visibleRowCount = 4
         changeList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         changeList.cellRenderer = FileChangeRenderer(project)
-        changeList.fixedCellHeight = JBUI.scale(52)
+        changeList.fixedCellHeight = JBUI.scale(58)
         styleList(changeList)
         hunkList.emptyText.text = "No hunks in this file"
         hunkList.visibleRowCount = 5
         hunkList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         hunkList.cellRenderer = HunkRenderer()
-        hunkList.fixedCellHeight = JBUI.scale(52)
+        hunkList.fixedCellHeight = JBUI.scale(84)
         styleList(hunkList)
         chromeTimer.isRepeats = true
 
@@ -150,12 +153,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             add(captureButton, BorderLayout.EAST)
         }
         visualProgress.foreground = ReviewColors.captionText
-        visualProgress.font = UIUtil.getLabelFont().deriveFont(java.awt.Font.PLAIN)
-        val progressRow = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+        visualProgress.font = dev.local.aichangereviewer.editor.ReviewTheme.semibold()
+        val progressRow = JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
             alignmentX = LEFT_ALIGNMENT
-            add(progressRing)
-            add(visualProgress)
+            add(visualProgress, BorderLayout.NORTH)
+            add(progressBar, BorderLayout.SOUTH)
         }
         turnsLabel.foreground = ReviewColors.mutedText
         turnsLabel.font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
@@ -327,8 +330,8 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             barTarget = (fraction.coerceIn(0f, 1f) * 1000f).toInt()
             if (!MotionGate.active(project)) {
                 barValue = barTarget
-                progressRing.fraction = barValue / 1000f
-                progressRing.repaint()
+                progressBar.fraction = barValue / 1000f
+                progressBar.repaint()
                 captureDot.phase = 1f
                 chromeTimer.stop()
             } else {
@@ -338,12 +341,16 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             renderEmpty(snapshot.state, empty)
             showBody(empty)
             listModel.clear()
+            val stats = ArrayList<String>()
             for (change in snapshot.changes) {
                 listModel.addElement(fileRow(change))
+                stats.add(diffStat(change))
             }
             for (skipped in snapshot.skipped) {
                 listModel.addElement(skippedRow(skipped))
+                stats.add("")
             }
+            changeList.putClientProperty(FILE_STATS, stats)
             val index = snapshot.changes.indexOfFirst { it.path == selectedPath }
             val select = when {
                 index >= 0 -> index
@@ -379,7 +386,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         val seen = HashSet<String>()
         for (hunk in hunks) {
             hunkIds.add(hunk.id)
-            hunkModel.addElement("${hunk.lineLabel()}  ${hunk.kind}  ${hunk.status}  ${hunk.preview()}")
+            hunkModel.addElement(
+                "${hunk.lineLabel()}  ${hunk.kind}  ${hunk.status}  ${hunk.preview()}\u001f${miniDiff(hunk)}",
+            )
             seen.add(hunk.id)
             alphas.add(fadeFor(hunk))
         }
@@ -434,6 +443,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         }
         val last = turns.last()
         val files = last.filesChanged.size
+        if (files <= 0) {
+            return "Last turn · ${ReviewBalloons.sourceLabel(last.source)} · no new changes"
+        }
         val fileWord = if (files == 1) "file" else "files"
         return "Last turn · ${ReviewBalloons.sourceLabel(last.source)} · $files $fileWord"
     }
@@ -446,6 +458,50 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             skipped.path
         }
         return "$label  SKIPPED  ${skipped.reason}"
+    }
+
+    private fun diffStat(change: FileChange): String {
+        var added = 0
+        var removed = 0
+        for (hunk in change.hunks) {
+            val plus = visualLineCount(hunk.currentText)
+            val minus = visualLineCount(hunk.baselineText)
+            when (hunk.kind) {
+                HunkKind.ADDED -> added += plus
+                HunkKind.DELETED -> removed += minus
+                HunkKind.MODIFIED -> {
+                    added += plus
+                    removed += minus
+                }
+            }
+        }
+        return "+$added −$removed"
+    }
+
+    private fun visualLineCount(text: String): Int {
+        if (text.isEmpty()) {
+            return 0
+        }
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val parts = normalized.split('\n')
+        val lines = if (parts.size > 1 && parts.last().isEmpty()) parts.dropLast(1) else parts
+        return lines.size
+    }
+
+    private fun miniDiff(hunk: ReviewHunk): String {
+        val before = previewLines(hunk.baselineText).map { "- $it" }
+        val after = previewLines(hunk.currentText).map { "+ $it" }
+        return (before + after).take(4).joinToString("\n")
+    }
+
+    private fun previewLines(text: String): List<String> {
+        if (text.isEmpty()) {
+            return emptyList()
+        }
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val parts = normalized.split('\n')
+        val lines = if (parts.size > 1 && parts.last().isEmpty()) parts.dropLast(1) else parts
+        return lines.take(2)
     }
 
     private fun fileRow(change: FileChange): String {
@@ -471,9 +527,14 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             return
         }
         if (state == CaptureState.IDLE) {
-            empty.appendLine("Nothing to review yet", SimpleTextAttributes.REGULAR_ATTRIBUTES, null)
             empty.appendLine(
-                "Capture a session, then review the edits.",
+                IconLoader.getIcon("/icons/empty.svg", javaClass),
+                "Nothing to review",
+                SimpleTextAttributes.REGULAR_ATTRIBUTES,
+                null,
+            )
+            empty.appendLine(
+                "Start a capture, then review the edits.",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
                 null,
             )
@@ -483,7 +544,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 }
             }
         } else {
-            empty.appendLine("No changes yet", SimpleTextAttributes.REGULAR_ATTRIBUTES, null)
+            empty.appendLine(
+                IconLoader.getIcon("/icons/empty.svg", javaClass),
+                "No changes yet",
+                SimpleTextAttributes.REGULAR_ATTRIBUTES,
+                null,
+            )
             empty.appendLine(
                 "Edits show up here while capture is running.",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
@@ -498,11 +564,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             splitter.secondComponent = second
         }
         if (!empty) {
-            val proportion = fileProportion(snapshot.changes.size)
-            if (splitter.proportion != proportion) {
-                splitter.proportion = proportion
-            }
+            applyProportion(if (hunksExpanded) fileProportion(snapshot.changes.size) else 1f)
         }
+        changeList.putClientProperty(HUNKS_OPEN, hunksExpanded && !empty)
         showingEmpty = empty
         center.revalidate()
         center.repaint()
@@ -554,6 +618,14 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             }
         })
         list.addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(event: MouseEvent) {
+                if (!file || event.button != MouseEvent.BUTTON1) {
+                    return
+                }
+                val index = list.locationToIndex(event.point)
+                filePressWasSelected = index >= 0 && index == list.selectedIndex
+            }
+
             override fun mouseExited(event: MouseEvent) {
                 if (list.getClientProperty(HOVER_INDEX) != -1) {
                     list.putClientProperty(HOVER_INDEX, -1)
@@ -587,6 +659,13 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                         if (file) performFile(index, hit) else performHunk(index, hit)
                         return
                     }
+                }
+                if (file && event.clickCount == 1 && filePressWasSelected && index == list.selectedIndex) {
+                    hunksExpanded = !hunksExpanded
+                    applyProportion(if (hunksExpanded) fileProportion(snapshot.changes.size) else 1f)
+                    list.putClientProperty(HUNKS_OPEN, hunksExpanded)
+                    list.repaint()
+                    return
                 }
                 if (event.clickCount == 2) {
                     if (file) {
@@ -646,6 +725,15 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         }
     }
 
+    private fun applyProportion(proportion: Float) {
+        splitTarget = proportion
+        if (!MotionGate.active(project) || abs(splitter.proportion - proportion) < 0.01f) {
+            splitter.proportion = proportion
+            return
+        }
+        kickChrome()
+    }
+
     private fun kickChrome() {
         if (!chromeTimer.isRunning) {
             chromeTimer.start()
@@ -661,8 +749,8 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         if (delta != 0) {
             val step = maxOf(8, abs(delta) / 6)
             barValue = if (abs(delta) <= step) barTarget else barValue + step * delta.sign()
-            progressRing.fraction = barValue / 1000f
-            progressRing.repaint()
+            progressBar.fraction = Motion.spring(barValue / 1000f)
+            progressBar.repaint()
         }
         var fading = false
         for ((id, value) in fade) {
@@ -684,7 +772,14 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             captureDot.phase = CaptureDot.pulse(System.currentTimeMillis())
             captureDot.repaint()
         }
-        if (delta == 0 && !pulsing && !fading) {
+        val splitDelta = splitTarget - splitter.proportion
+        val splitting = abs(splitDelta) > 0.008f
+        if (splitting) {
+            splitter.proportion = Motion.mix(splitter.proportion, splitTarget, 0.35f)
+        } else if (splitter.proportion != splitTarget) {
+            splitter.proportion = splitTarget
+        }
+        if (delta == 0 && !pulsing && !fading && !splitting) {
             chromeTimer.stop()
         }
     }
