@@ -900,12 +900,15 @@ private fun paintChevron(canvas: Graphics2D, amount: Float, height: Int) {
     try {
         copy.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         copy.translate(JBUI.scale(13), height / 2)
+        // 0 points right (collapsed). 90 degrees counter-clockwise points down (expanded).
         copy.rotate(Math.toRadians(amount.coerceIn(0f, 1f) * 90.0))
         copy.color = ReviewColors.mutedText
         copy.stroke = BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
         val arm = JBUI.scale(4).toFloat()
-        copy.drawLine((-arm).toInt(), (-arm / 2).toInt(), 0, (arm / 2).toInt())
-        copy.drawLine(0, (arm / 2).toInt(), arm.toInt(), (-arm / 2).toInt())
+        val back = (-arm / 2).toInt()
+        val tip = (arm / 2).toInt()
+        copy.drawLine(back, (-arm).toInt(), tip, 0)
+        copy.drawLine(tip, 0, back, arm.toInt())
     } finally {
         copy.dispose()
     }
@@ -943,18 +946,32 @@ private fun paintSharedCard(
     canvas.color = ReviewColors.cardFill
     shape()
     if (wash != null) {
+        // Keep the tint inside the stroke so it cannot paint past the card.
+        val inner = 2
+        val saved = canvas.clip
+        canvas.clipRect(x + inner, 0, (w - inner * 2).coerceAtLeast(1), height)
         canvas.color = wash
-        shape()
+        when (edge) {
+            CardEdge.CLOSE_BOTTOM -> canvas.fillRoundRect(x, y - arc, w, h + arc, arc, arc)
+            CardEdge.CLOSED -> canvas.fillRoundRect(x, y, w, h, arc, arc)
+            else -> canvas.fillRect(x, 0, w, height)
+        }
+        canvas.clip = saved
     }
     canvas.color = ReviewColors.cardLine
+    val borderHint = canvas.getRenderingHint(RenderingHints.KEY_ANTIALIASING)
+    if (edge == CardEdge.MIDDLE) {
+        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF)
+    }
     when (edge) {
         CardEdge.CLOSED -> canvas.drawRoundRect(x, y, w, h, arc, arc)
         CardEdge.OPEN_TOP -> canvas.drawRoundRect(x, y, w, h + arc, arc, arc)
         CardEdge.MIDDLE -> {
             canvas.drawLine(x, 0, x, height)
-            canvas.drawLine(x + w, 0, x + w, height)
+            canvas.drawLine(x + w - 1, 0, x + w - 1, height)
         }
         CardEdge.CLOSE_BOTTOM -> canvas.drawRoundRect(x, y - arc, w, h + arc, arc, arc)
     }
+    canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, borderHint)
     canvas.clip = previous
 }

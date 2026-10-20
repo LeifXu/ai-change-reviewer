@@ -3,6 +3,7 @@ package dev.local.aichangereviewer
 import com.intellij.openapi.components.service
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.local.aichangereviewer.editor.ClusterPlacement
+import dev.local.aichangereviewer.editor.ControlBox
 import dev.local.aichangereviewer.editor.ReviewColors
 import java.awt.Color
 import dev.local.aichangereviewer.editor.HunkControl
@@ -117,6 +118,24 @@ class UiPolishTest : BasePlatformTestCase() {
         assertFalse(ClusterPlacement.fits(360, 120, 400, 8))
         assertFalse(ClusterPlacement.fits(0, 500, 100, 8))
         assertTrue(ClusterPlacement.fits(0, 500, 0, 8))
+    }
+
+    fun testUsableRightRemovesScrollbarAndGutter() {
+        assertEquals(338, ClusterPlacement.usableRight(0, 400, 14, 48))
+        assertEquals(0, ClusterPlacement.usableRight(0, 0, 14, 48))
+        assertEquals(200, ClusterPlacement.usableRight(20, 180, 0, 0))
+    }
+
+    fun testFullClusterDoesNotFitTheNarrowVisibleArea() {
+        val right = ClusterPlacement.usableRight(0, 400, 14, 48)
+        val boxes = listOf(
+            ControlBox(HunkControl.ACCEPT, 4, 62),
+            ControlBox(HunkControl.REJECT, 72, 62),
+        )
+        val width = ClusterPlacement.clusterWidth(boxes, 6)
+        assertEquals(72 + 62 + 6, width)
+        assertFalse(ClusterPlacement.fits(250, width, right, 8))
+        assertTrue(ClusterPlacement.fits(40, width, right, 8))
     }
 
     fun testFileRowParserKeepsKindAndBadge() {

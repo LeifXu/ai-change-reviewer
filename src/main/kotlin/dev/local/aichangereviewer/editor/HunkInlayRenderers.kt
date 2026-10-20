@@ -267,9 +267,15 @@ internal class ReviewControlsRenderer(
         if (!expanded || !inline) {
             return InlayPaint.SCROLL_NEUTRAL
         }
-        val boxes = layout(inlay.editor)
-        val last = boxes.lastOrNull() ?: return InlayPaint.SCROLL_NEUTRAL
-        return last.x + last.width + JBUI.scale(4)
+        val editor = inlay.editor
+        val width = ClusterPlacement.clusterWidth(layout(editor))
+        val lineX = editor.visualPositionToXY(
+            editor.offsetToVisualPosition(inlay.offset, true, false),
+        ).x
+        if (!ClusterPlacement.fits(lineX, width, ClusterPlacement.usableRight(editor))) {
+            return InlayPaint.SCROLL_NEUTRAL
+        }
+        return width
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
@@ -297,7 +303,12 @@ internal class ReviewControlsRenderer(
             val caretX = editor.visualPositionToXY(
                 editor.offsetToVisualPosition(inlay.offset, true, false),
             ).x
-            if (targetRegion.x < caretX - 1) {
+            val boxes = layout(editor)
+            val clusterWidth = ClusterPlacement.clusterWidth(boxes)
+            val usableRight = ClusterPlacement.usableRight(editor)
+            val spills = targetRegion.x < caretX - 1 ||
+                (usableRight > 0 && !ClusterPlacement.fits(targetRegion.x, clusterWidth, usableRight))
+            if (spills) {
                 if (!forceOverflow) {
                     forceOverflow = true
                     val host = editor
@@ -305,7 +316,6 @@ internal class ReviewControlsRenderer(
                 }
                 return
             }
-            val boxes = layout(editor)
             val now = System.currentTimeMillis()
             val arc = pillHeight
             for ((control, label) in LABELS) {
@@ -335,7 +345,7 @@ internal class ReviewControlsRenderer(
     }
 
     companion object {
-        private const val GAP: Int = 6
+        internal const val GAP: Int = 6
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         val LABELS: List<Pair<HunkControl, String>> = listOf(
             HunkControl.ACCEPT to "Accept",
@@ -397,16 +407,42 @@ internal class GutterMark(
 /**
  * Whether the Accept / Reject cluster can sit after the code.
  *
- * [naturalX] is just after the glyphs. The cluster stays there only when the
- * whole cluster fits before [visibleRight]. It is never moved left onto the
- * text; the caller puts an overflow cluster on the block row under the hunk.
+ * [naturalX] is the left of the cluster in editor content coordinates. The
+ * cluster stays inline only when its full width (both pills and the gaps)
+ * ends before [visibleRight]. [visibleRight] is the paintable edge: the
+ * scrolling visible area minus the vertical scrollbar and the gutter. A zero
+ * [visibleRight] means the editor has no viewport yet (headless tests), so
+ * the cluster stays inline. It is never moved left onto the text; the caller
+ * puts an overflow cluster on the block row under the hunk.
  */
 internal object ClusterPlacement {
-    fun fits(naturalX: Int, clusterWidth: Int, visibleRight: Int, pad: Int): Boolean {
+    fun fits(naturalX: Int, clusterWidth: Int, visibleRight: Int, pad: Int = JBUI.scale(8)): Boolean {
         if (visibleRight <= 0) {
             return true
         }
         return naturalX + clusterWidth <= visibleRight - pad
+    }
+
+    /** Right edge of the paintable content. A zero area width stays zero. */
+    fun usableRight(areaX: Int, areaWidth: Int, scrollbarWidth: Int, gutterWidth: Int): Int {
+        if (areaWidth <= 0) {
+            return 0
+        }
+        return areaX + areaWidth - scrollbarWidth.coerceAtLeast(0) - gutterWidth.coerceAtLeast(0)
+    }
+
+    fun usableRight(editor: Editor): Int {
+        val area = editor.scrollingModel.visibleArea
+        val bar = editor.scrollPane.verticalScrollBar
+        val scrollbar = if (bar != null && bar.isVisible) bar.width else 0
+        val gutter = editor.gutterComponentEx?.width ?: 0
+        return usableRight(area.x, area.width, scrollbar, gutter)
+    }
+
+    /** Leading gap, both pills, the gap between them, and the trailing gap. */
+    fun clusterWidth(boxes: List<ControlBox>, trailingGap: Int = JBUI.scale(ReviewControlsRenderer.GAP)): Int {
+        val last = boxes.lastOrNull() ?: return 0
+        return last.x + last.width + trailingGap
     }
 }
 
