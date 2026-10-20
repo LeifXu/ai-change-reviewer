@@ -3,6 +3,8 @@ package dev.local.aichangereviewer.editor
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.Inlay
+import com.intellij.openapi.editor.event.CaretEvent
+import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.LineMarkerRenderer
@@ -12,7 +14,11 @@ import com.intellij.openapi.util.Disposer
 import dev.local.aichangereviewer.session.FileChange
 import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.session.ReviewHunk
+import java.awt.Color
 import java.awt.Graphics
+import javax.swing.Timer
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Highlighters and inlays for one editor.
@@ -33,6 +39,19 @@ internal class EditorDecorations(
     private val controlMarks = ArrayList<ControlMark>()
     private val highlighters = ArrayList<RangeHighlighter>()
     private val inlays = ArrayList<Inlay<*>>()
+    private val slots = ArrayList<MotionSlot>()
+    private val timer = Timer(Motion.FRAME_MS) { tick(System.currentTimeMillis()) }
+    private var pointerRenderer: ReviewControlsRenderer? = null
+    private val caretListener = object : CaretListener {
+        override fun caretPositionChanged(event: CaretEvent) {
+            updateFocus()
+        }
+    }
+
+    init {
+        timer.isRepeats = true
+        editor.caretModel.addCaretListener(caretListener, this)
+    }
 
     val green: List<GreenMark>
         get() = greenMarks.toList()
@@ -47,29 +66,94 @@ internal class EditorDecorations(
         if (disposed || editor.isDisposed) {
             return
         }
-        clearMarkers()
-        val document = editor.document
-        for (hunk in change.hunks) {
-            if (!fits(document.textLength, document.charsSequence, hunk)) {
-                continue
+        if (!MotionGate.active(editor.project)) {
+            timer.stop()
+            clearMarkers()
+            placeAll(change, animate = false)
+            return
+        }
+        reconcile(change)
+    }
+
+    fun pulse(hunkId: String) {
+        if (disposed || !MotionGate.active(editor.project)) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        var kicked = false
+        for (slot in slots) {
+            if (slot.hunkId == hunkId && (slot.role == EditorReviewKeys.GREEN || slot.role == EditorReviewKeys.DELETED)) {
+                slot.motion.pulse(now)
+                kicked = true
             }
-            if (hunk.kind != HunkKind.DELETED && hunk.endLine2 > hunk.startLine2) {
-                addGreen(hunk)
-            }
-            if (hunk.kind == HunkKind.DELETED) {
-                addGutter(hunk, ReviewColors.deletedGutter(editor), "Deleted")
-            }
-            if (hunk.kind != HunkKind.ADDED) {
-                val lines = DeletedLinesRenderer.visualLines(hunk.baselineText)
-                if (lines.isNotEmpty()) {
-                    addDeleted(hunk)
-                }
-            }
-            addControls(change.path, hunk)
+        }
+        if (kicked) {
+            kick()
         }
     }
 
+    fun controlUnder(point: java.awt.Point): LocatedControl? {
+        if (disposed || editor.isDisposed) {
+            return null
+        }
+        for (inlay in inlays) {
+            if (!inlay.isValid) {
+                continue
+            }
+            val renderer = inlay.renderer as? ReviewControlsRenderer ?: continue
+            val bounds = inlay.bounds ?: continue
+            if (point.y >= bounds.y && point.y < bounds.y + bounds.height) {
+                return LocatedControl(renderer, point.x - bounds.x)
+            }
+        }
+        return null
+    }
+
+    fun notePointer(renderer: ReviewControlsRenderer?) {
+        if (pointerRenderer === renderer) {
+            return
+        }
+        pointerRenderer = renderer
+        updateFocus()
+    }
+
+    fun updateFocus() {
+        if (disposed || editor.isDisposed) {
+            return
+        }
+        val offset = editor.caretModel.offset
+        val single = controlMarks.size <= 1
+        for (mark in controlMarks) {
+            val focused = single || mark.renderer === pointerRenderer || mark.renderer.covers(editor, offset)
+            if (mark.renderer.expanded != focused) {
+                mark.renderer.expanded = focused
+                repaintControls(mark.renderer)
+            }
+        }
+    }
+
+    fun hover(active: ReviewControlsRenderer?, control: HunkControl?) {
+        val now = System.currentTimeMillis()
+        var changed = false
+        for (mark in controlMarks) {
+            val next = if (mark.renderer === active) control else null
+            if (mark.renderer.hover.setHover(next, now)) {
+                changed = true
+            }
+        }
+        if (changed || controlMarks.any { it.renderer.hover.moving(now) }) {
+            repaintControls(active)
+            kick()
+        }
+    }
+
+    fun press(active: ReviewControlsRenderer, control: HunkControl) {
+        active.hover.press(control)
+        repaintControls(active)
+    }
+
     override fun dispose() {
+        timer.stop()
         if (disposed) {
             return
         }
@@ -82,13 +166,69 @@ internal class EditorDecorations(
             controlMarks.clear()
             highlighters.clear()
             inlays.clear()
+            slots.clear()
         }
     }
 
-    private fun addGreen(hunk: ReviewHunk) {
+    private fun placeAll(change: FileChange, animate: Boolean) {
+        val document = editor.document
+        for (hunk in change.hunks) {
+            if (!fits(document.textLength, document.charsSequence, hunk)) {
+                continue
+            }
+            placeHunk(change.path, hunk, animate)
+        }
+        if (animate) {
+            kick()
+        }
+        updateFocus()
+    }
+
+    private fun placeHunk(path: String, hunk: ReviewHunk, animate: Boolean) {
+        if (hunk.kind != HunkKind.DELETED && hunk.endLine2 > hunk.startLine2) {
+            addGreen(hunk, animate)
+        }
+        if (hunk.kind == HunkKind.DELETED) {
+            addGutter(hunk, ReviewColors.deletedGutter(editor), "Deleted")
+        }
+        if (hunk.kind != HunkKind.ADDED) {
+            val lines = DeletedLinesRenderer.visualLines(hunk.baselineText)
+            if (lines.isNotEmpty()) {
+                addDeleted(hunk, animate)
+            }
+        }
+        addControls(path, hunk, animate)
+    }
+
+    private fun reconcile(change: FileChange) {
+        val now = System.currentTimeMillis()
+        val document = editor.document
+        val desired = change.hunks.filter { fits(document.textLength, document.charsSequence, it) }
+        val desiredIds = desired.map { it.id }.toSet()
+        val known = HashSet<String>()
+        greenMarks.mapTo(known) { it.hunkId }
+        deletedMarks.mapTo(known) { it.hunkId }
+        controlMarks.mapTo(known) { it.hunkId }
+        for (id in known) {
+            if (id !in desiredIds) {
+                startExit(id, now)
+            }
+        }
+        for (hunk in desired) {
+            syncGreen(hunk)
+            syncDeleted(hunk)
+            syncControls(change.path, hunk)
+            syncGutter(hunk)
+        }
+        kick()
+        updateFocus()
+    }
+
+    private fun addGreen(hunk: ReviewHunk, animate: Boolean = false) {
         val range = changedLineOffsets(hunk) ?: return
         val attributes = TextAttributes()
-        attributes.backgroundColor = ReviewColors.addedBackground(editor)
+        val base = ReviewColors.addedBackground(editor)
+        attributes.backgroundColor = base
         // LINES_IN_RANGE paints every line the interval touches, including a line
         // whose start offset is the exclusive end. endOffset2 sits on the next
         // line, so the highlight has to stop at the last changed line's content.
@@ -107,6 +247,21 @@ internal class EditorDecorations(
         highlighter.lineMarkerRenderer = gutterBar(gutter)
         highlighters.add(highlighter)
         greenMarks.add(GreenMark(hunk.id, highlighter.startOffset, highlighter.endOffset))
+        if (animate) {
+            val motion = HighlightMotion()
+            motion.start(System.currentTimeMillis())
+            attributes.backgroundColor = Motion.withAlpha(base, 0f)
+            slots.add(
+                MotionSlot(
+                    role = EditorReviewKeys.GREEN,
+                    hunkId = hunk.id,
+                    motion = motion,
+                    highlighter = highlighter,
+                    attributes = attributes,
+                    base = base,
+                ),
+            )
+        }
     }
 
     private fun addGutter(hunk: ReviewHunk, color: java.awt.Color, tooltip: String) {
@@ -124,9 +279,12 @@ internal class EditorDecorations(
         highlighters.add(highlighter)
     }
 
-    private fun addDeleted(hunk: ReviewHunk) {
+    private fun addDeleted(hunk: ReviewHunk, animate: Boolean = false) {
         val offset = hunk.startOffset2.coerceIn(0, editor.document.textLength)
         val renderer = DeletedLinesRenderer(hunk.baselineText)
+        if (animate) {
+            renderer.opacity = 0f
+        }
         val inlay = editor.inlayModel.addBlockElement(
             offset,
             true,
@@ -138,11 +296,27 @@ internal class EditorDecorations(
         inlay.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.DELETED)
         inlays.add(inlay)
         deletedMarks.add(DeletedMark(hunk.id, offset, hunk.baselineText))
+        if (animate) {
+            val motion = HighlightMotion()
+            motion.start(System.currentTimeMillis())
+            slots.add(
+                MotionSlot(
+                    role = EditorReviewKeys.DELETED,
+                    hunkId = hunk.id,
+                    motion = motion,
+                    inlay = inlay,
+                ),
+            )
+        }
     }
 
-    private fun addControls(path: String, hunk: ReviewHunk) {
+    private fun addControls(path: String, hunk: ReviewHunk, animate: Boolean = false) {
         val offset = controlOffset(hunk)
         val renderer = ReviewControlsRenderer(path = path, hunkId = hunk.id)
+        rememberRange(renderer, hunk)
+        if (animate) {
+            renderer.reveal = 0f
+        }
         val inlay = editor.inlayModel.addBlockElement(
             offset,
             true,
@@ -154,6 +328,18 @@ internal class EditorDecorations(
         inlay.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.CONTROLS)
         inlays.add(inlay)
         controlMarks.add(ControlMark(hunk.id, offset, renderer))
+        if (animate) {
+            val motion = HighlightMotion()
+            motion.start(System.currentTimeMillis())
+            slots.add(
+                MotionSlot(
+                    role = EditorReviewKeys.CONTROLS,
+                    hunkId = hunk.id,
+                    motion = motion,
+                    inlay = inlay,
+                ),
+            )
+        }
     }
 
     /**
@@ -185,6 +371,12 @@ internal class EditorDecorations(
      * when the hunk reaches EOF (including a last line with no trailing newline).
      * A deletion has no current lines, so the anchor stays where the text was removed.
      */
+    private fun rememberRange(renderer: ReviewControlsRenderer, hunk: ReviewHunk) {
+        val length = editor.document.textLength
+        renderer.anchorStart = hunk.startOffset2.coerceIn(0, length)
+        renderer.anchorEnd = hunk.endOffset2.coerceIn(0, length)
+    }
+
     private fun controlOffset(hunk: ReviewHunk): Int {
         val document = editor.document
         val length = document.textLength
@@ -235,6 +427,294 @@ internal class EditorDecorations(
         greenMarks.clear()
         deletedMarks.clear()
         controlMarks.clear()
+        slots.clear()
+    }
+
+    private fun syncGreen(hunk: ReviewHunk) {
+        val want = hunk.kind != HunkKind.DELETED && hunk.endLine2 > hunk.startLine2
+        val range = if (want) changedLineOffsets(hunk) else null
+        val existing = if (isLeaving(hunk.id, EditorReviewKeys.GREEN)) null else greenMarks.find { it.hunkId == hunk.id }
+        if (!want || range == null) {
+            if (existing != null) {
+                removeRole(hunk.id, EditorReviewKeys.GREEN)
+            }
+            return
+        }
+        if (existing != null && existing.start == range.first && existing.end == range.second) {
+            return
+        }
+        if (existing != null) {
+            removeRole(hunk.id, EditorReviewKeys.GREEN)
+        }
+        addGreen(hunk, animate = true)
+    }
+
+    private fun syncDeleted(hunk: ReviewHunk) {
+        val lines = if (hunk.kind == HunkKind.ADDED) emptyList() else DeletedLinesRenderer.visualLines(hunk.baselineText)
+        val existing = if (isLeaving(hunk.id, EditorReviewKeys.DELETED)) null else deletedMarks.find { it.hunkId == hunk.id }
+        if (lines.isEmpty()) {
+            if (existing != null) {
+                removeRole(hunk.id, EditorReviewKeys.DELETED)
+            }
+            return
+        }
+        val offset = hunk.startOffset2.coerceIn(0, editor.document.textLength)
+        if (existing != null && existing.offset == offset && existing.text == hunk.baselineText) {
+            return
+        }
+        if (existing != null) {
+            removeRole(hunk.id, EditorReviewKeys.DELETED)
+        }
+        addDeleted(hunk, animate = true)
+    }
+
+    private fun syncControls(path: String, hunk: ReviewHunk) {
+        val existing = if (isLeaving(hunk.id, EditorReviewKeys.CONTROLS)) null else controlMarks.find { it.hunkId == hunk.id }
+        val offset = controlOffset(hunk)
+        if (existing != null && existing.offset == offset) {
+            rememberRange(existing.renderer, hunk)
+            return
+        }
+        if (existing != null) {
+            removeRole(hunk.id, EditorReviewKeys.CONTROLS)
+        }
+        addControls(path, hunk, animate = true)
+    }
+
+    private fun syncGutter(hunk: ReviewHunk) {
+        val want = hunk.kind == HunkKind.DELETED
+        val existing = highlighters.any {
+            it.isValid &&
+                it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GUTTER &&
+                it.getUserData(EditorReviewKeys.HUNK_ID) == hunk.id
+        }
+        if (want && !existing && !isLeaving(hunk.id, EditorReviewKeys.DELETED)) {
+            addGutter(hunk, ReviewColors.deletedGutter(editor), "Deleted")
+        }
+        if (!want && existing) {
+            removeRole(hunk.id, EditorReviewKeys.GUTTER)
+        }
+    }
+
+    private fun startExit(hunkId: String, now: Long) {
+        val deleted = slots.find { it.hunkId == hunkId && it.role == EditorReviewKeys.DELETED && !it.motion.leaving }
+        if (deleted != null) {
+            deleted.motion.leave(now, collapse = true)
+            addRestored(deleted, now)
+        } else if (!isLeaving(hunkId, EditorReviewKeys.DELETED) && deletedMarks.any { it.hunkId == hunkId }) {
+            removeRole(hunkId, EditorReviewKeys.DELETED)
+        }
+        val green = slots.find { it.hunkId == hunkId && it.role == EditorReviewKeys.GREEN && !it.motion.leaving }
+        if (green != null) {
+            green.motion.leave(now, collapse = false)
+        } else if (!isLeaving(hunkId, EditorReviewKeys.GREEN) && greenMarks.any { it.hunkId == hunkId }) {
+            removeRole(hunkId, EditorReviewKeys.GREEN)
+        }
+        val controls = slots.find { it.hunkId == hunkId && it.role == EditorReviewKeys.CONTROLS && !it.motion.leaving }
+        if (controls != null) {
+            controls.motion.leave(now, collapse = false)
+        } else if (!isLeaving(hunkId, EditorReviewKeys.CONTROLS) && controlMarks.any { it.hunkId == hunkId }) {
+            removeRole(hunkId, EditorReviewKeys.CONTROLS)
+        }
+        removeRole(hunkId, EditorReviewKeys.GUTTER)
+    }
+
+    private fun addRestored(slot: MotionSlot, now: Long) {
+        val text = deletedMarks.find { it.hunkId == slot.hunkId }?.text ?: return
+        val offset = slot.inlay?.offset ?: return
+        val range = restoredRange(text, offset) ?: return
+        val attributes = TextAttributes()
+        val base = ReviewColors.restoredBackground
+        attributes.backgroundColor = base
+        val highlighter = editor.markupModel.addRangeHighlighter(
+            range.first,
+            range.second,
+            HighlighterLayer.ADDITIONAL_SYNTAX,
+            attributes,
+            HighlighterTargetArea.LINES_IN_RANGE,
+        )
+        highlighter.putUserData(EditorReviewKeys.HUNK_ID, slot.hunkId)
+        highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.RESTORED)
+        highlighters.add(highlighter)
+        val motion = HighlightMotion()
+        motion.start(now - Motion.ENTER_MS)
+        motion.leave(now, collapse = false)
+        slots.add(
+            MotionSlot(
+                role = EditorReviewKeys.RESTORED,
+                hunkId = slot.hunkId,
+                motion = motion,
+                highlighter = highlighter,
+                attributes = attributes,
+                base = base,
+            ),
+        )
+    }
+
+    private fun restoredRange(text: String, offset: Int): Pair<Int, Int>? {
+        val normalized = text.replace("\r\n", "\n").trimEnd('\n', '\r')
+        if (normalized.isEmpty()) {
+            return null
+        }
+        val document = editor.document
+        val start = offset.coerceIn(0, document.textLength)
+        val end = (start + normalized.length).coerceAtMost(document.textLength)
+        if (end <= start) {
+            return null
+        }
+        val slice = document.charsSequence.subSequence(start, end).toString().replace("\r\n", "\n")
+        if (slice == normalized) {
+            return start to end
+        }
+        val first = normalized.lineSequence().first()
+        if (first.isNotEmpty() && slice.startsWith(first)) {
+            return start to (start + first.length).coerceAtMost(document.textLength)
+        }
+        return null
+    }
+
+    private fun isLeaving(hunkId: String, role: String): Boolean {
+        return slots.any { it.hunkId == hunkId && it.role == role && it.motion.leaving }
+    }
+
+    private fun removeRole(hunkId: String, role: String) {
+        if (!editor.isDisposed) {
+            val doomedHighlighters = highlighters.filter {
+                it.getUserData(EditorReviewKeys.HUNK_ID) == hunkId && it.getUserData(EditorReviewKeys.ROLE) == role
+            }
+            for (highlighter in doomedHighlighters) {
+                if (highlighter.isValid) {
+                    editor.markupModel.removeHighlighter(highlighter)
+                }
+                highlighters.remove(highlighter)
+            }
+            val doomedInlays = inlays.filter {
+                it.getUserData(EditorReviewKeys.HUNK_ID) == hunkId && it.getUserData(EditorReviewKeys.ROLE) == role
+            }
+            for (inlay in doomedInlays) {
+                if (inlay.isValid) {
+                    Disposer.dispose(inlay)
+                }
+                inlays.remove(inlay)
+            }
+        }
+        slots.removeAll { it.hunkId == hunkId && it.role == role }
+        if (role == EditorReviewKeys.GREEN) {
+            greenMarks.removeAll { it.hunkId == hunkId }
+        }
+        if (role == EditorReviewKeys.DELETED) {
+            deletedMarks.removeAll { it.hunkId == hunkId }
+        }
+        if (role == EditorReviewKeys.CONTROLS) {
+            controlMarks.removeAll { it.hunkId == hunkId }
+        }
+    }
+
+    private fun tick(now: Long) {
+        if (disposed || editor.isDisposed) {
+            timer.stop()
+            return
+        }
+        var busy = false
+        val done = ArrayList<MotionSlot>()
+        for (slot in slots) {
+            val highlighter = slot.highlighter
+            val inlay = slot.inlay
+            if (highlighter != null && !highlighter.isValid) {
+                done.add(slot)
+                continue
+            }
+            if (inlay != null && !inlay.isValid) {
+                done.add(slot)
+                continue
+            }
+            paintSlot(slot, now)
+            if (slot.motion.finished(now)) {
+                done.add(slot)
+            } else if (slot.motion.moving(now)) {
+                busy = true
+            }
+        }
+        for (slot in done) {
+            removeRole(slot.hunkId, slot.role)
+        }
+        if (controlMarks.any { it.renderer.hover.moving(now) }) {
+            busy = true
+            for (mark in controlMarks) {
+                repaintControls(mark.renderer)
+            }
+        }
+        if (!busy) {
+            timer.stop()
+        }
+    }
+
+    private fun paintSlot(slot: MotionSlot, now: Long) {
+        val opacity = slot.motion.opacity(now)
+        val flash = slot.motion.flash(now)
+        val attributes = slot.attributes
+        val base = slot.base
+        if (attributes != null && base != null) {
+            attributes.backgroundColor = if (opacity >= 0.999f && flash <= 0.001f) {
+                base
+            } else {
+                Motion.withAlpha(Motion.mix(base, ReviewColors.flashToward, (flash * 0.65f).coerceIn(0f, 1f)), opacity)
+            }
+            val highlighter = slot.highlighter
+            if (highlighter != null && highlighter.isValid) {
+                repaintOffsets(highlighter.startOffset, highlighter.endOffset)
+            }
+        }
+        val inlay = slot.inlay ?: return
+        if (!inlay.isValid) {
+            return
+        }
+        when (val renderer = inlay.renderer) {
+            is DeletedLinesRenderer -> {
+                val nextHeight = slot.motion.height(now)
+                val before = inlay.heightInPixels
+                renderer.reveal = nextHeight
+                renderer.opacity = opacity
+                if (renderer.calcHeightInPixels(inlay) != before) {
+                    inlay.update()
+                } else {
+                    inlay.repaint()
+                }
+            }
+            is ReviewControlsRenderer -> {
+                renderer.reveal = opacity
+                inlay.repaint()
+            }
+        }
+    }
+
+    private fun repaintOffsets(start: Int, end: Int) {
+        if (editor.isDisposed) {
+            return
+        }
+        val document = editor.document
+        val safeStart = start.coerceIn(0, document.textLength)
+        val safeEnd = end.coerceIn(safeStart, document.textLength)
+        val top = editor.visualPositionToXY(editor.offsetToVisualPosition(safeStart)).y
+        val bottom = editor.visualPositionToXY(editor.offsetToVisualPosition(safeEnd)).y
+        val y = min(top, bottom)
+        val height = max(top, bottom) - y + editor.lineHeight
+        val area = editor.scrollingModel.visibleArea
+        editor.contentComponent.repaint(area.x, y, area.width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+
+    private fun repaintControls(renderer: ReviewControlsRenderer?) {
+        if (renderer == null || editor.isDisposed) {
+            return
+        }
+        val inlay = inlays.firstOrNull { it.renderer === renderer && it.isValid } ?: return
+        inlay.repaint()
+    }
+
+    private fun kick() {
+        if (!timer.isRunning) {
+            timer.start()
+        }
     }
 
     private fun fits(length: Int, text: CharSequence, hunk: ReviewHunk): Boolean {
@@ -267,8 +747,23 @@ internal data class DeletedMark(
     val text: String,
 )
 
+internal data class LocatedControl(
+    val renderer: ReviewControlsRenderer,
+    val relativeX: Int,
+)
+
 internal data class ControlMark(
     val hunkId: String,
     val offset: Int,
     val renderer: ReviewControlsRenderer,
+)
+
+private class MotionSlot(
+    val role: String,
+    val hunkId: String,
+    val motion: HighlightMotion,
+    val highlighter: RangeHighlighter? = null,
+    val inlay: Inlay<*>? = null,
+    val attributes: TextAttributes? = null,
+    val base: Color? = null,
 )

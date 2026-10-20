@@ -205,7 +205,11 @@ class ReviewBalloons(private val project: Project) : Disposable {
 
         fun turnText(source: String, files: Int, hunks: Int): String {
             val who = sourceLabel(source)
-            return "$who turn finished: ${filesPhrase(files)}, ${changesPhrase(hunks)} to review"
+            return "$who finished · ${changedPhrase(files)}"
+        }
+
+        private fun changedPhrase(count: Int): String {
+            return if (count == 1) "1 file changed" else "$count files changed"
         }
 
         fun externalText(files: Int): String {
@@ -229,10 +233,6 @@ class ReviewBalloons(private val project: Project) : Disposable {
 
         private fun filesPhrase(count: Int): String {
             return if (count == 1) "1 file" else "$count files"
-        }
-
-        private fun changesPhrase(count: Int): String {
-            return if (count == 1) "1 change" else "$count changes"
         }
 
         private fun openReview(project: Project) {

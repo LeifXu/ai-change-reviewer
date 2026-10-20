@@ -66,8 +66,8 @@ class ExternalTurnTest : BasePlatformTestCase() {
         assertTrue(turns.single().pendingHunks >= 1)
         val text = project.service<ReviewBalloons>().lastText
         assertNotNull(text)
-        assertTrue(text!!.contains("Codex turn finished"))
-        assertTrue(text.contains("to review"))
+        assertTrue(text!!.contains("Codex finished"))
+        assertTrue(text.contains("changed"))
     }
 
     fun testTurnWithoutCaptureDoesNotCreateASession() {
