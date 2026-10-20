@@ -208,7 +208,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(editor.colorsScheme.defaultForeground.rgb, log.stringColors.single().rgb)
         assertEquals(ReviewColors.deletedForeground(editor).rgb, log.stringColors.single().rgb)
         assertEquals(ReviewColors.deletedBackground(editor).rgb, log.fills[0].color.rgb)
-        assertEquals(480, log.fills[0].width)
+        assertTrue(log.fills[0].width >= 480)
         assertEquals(ReviewColors.deletedGutter(editor).rgb, log.fills[1].color.rgb)
         assertEquals(gutterBarWidth(), log.fills[1].width)
         val background = log.fills[0].color

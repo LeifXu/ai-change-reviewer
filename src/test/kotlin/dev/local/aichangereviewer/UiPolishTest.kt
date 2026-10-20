@@ -2,12 +2,15 @@ package dev.local.aichangereviewer
 
 import com.intellij.openapi.components.service
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.local.aichangereviewer.editor.ClusterPlacement
 import dev.local.aichangereviewer.editor.HunkControl
 import dev.local.aichangereviewer.editor.MotionGate
 import dev.local.aichangereviewer.editor.ReviewControlsRenderer
 import dev.local.aichangereviewer.external.ReviewSettings
 import dev.local.aichangereviewer.external.ReviewSettingsConfigurable
+import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.toolwindow.FileChangeRenderer
+import dev.local.aichangereviewer.toolwindow.MiniDiff
 
 class UiPolishTest : BasePlatformTestCase() {
     override fun setUp() {
@@ -51,6 +54,34 @@ class UiPolishTest : BasePlatformTestCase() {
         assertTrue(reject.startsWith("Reject"))
         assertTrue(reject.contains("Alt"))
         assertEquals("Show diff", diff)
+    }
+
+    fun testModifiedMiniDiffShowsRemovedAndAddedLines() {
+        val text = MiniDiff.format(
+            HunkKind.MODIFIED,
+            "println(\"reviewed\")\nprintln(\"added\")\n",
+            "println(\"reviewed again\")\n",
+        )
+        assertTrue(text.contains("- println(\"reviewed\")"))
+        assertTrue(text.contains("- println(\"added\")"))
+        assertTrue(text.contains("+ println(\"reviewed again\")"))
+        assertFalse(text.contains("more"))
+    }
+
+    fun testModifiedMiniDiffCapsWithAMoreLine() {
+        val before = (1..6).joinToString("\n") { "old$it" } + "\n"
+        val after = (1..5).joinToString("\n") { "new$it" } + "\n"
+        val lines = MiniDiff.format(HunkKind.MODIFIED, before, after).lines()
+        assertTrue(lines.size <= MiniDiff.MAX_LINES)
+        assertTrue(lines.any { it.startsWith("- ") })
+        assertTrue(lines.any { it.startsWith("+ ") })
+        assertTrue(lines.last().contains("more"))
+    }
+
+    fun testClusterMovesToTheVisibleEdgeWhenItDoesNotFit() {
+        assertEquals(40, ClusterPlacement.origin(40, 120, 0, 400, 8))
+        assertEquals(400 - 8 - 120, ClusterPlacement.origin(360, 120, 0, 400, 8))
+        assertEquals(8, ClusterPlacement.origin(0, 500, 0, 100, 8))
     }
 
     fun testFileRowParserKeepsKindAndBadge() {

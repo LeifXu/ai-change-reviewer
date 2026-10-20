@@ -7,7 +7,6 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
-import com.intellij.ui.JBSplitter
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
@@ -34,7 +33,8 @@ import dev.local.aichangereviewer.session.SessionListener
 import dev.local.aichangereviewer.session.SessionSnapshot
 import dev.local.aichangereviewer.session.label
 import java.awt.BorderLayout
-import java.awt.FlowLayout
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
@@ -45,7 +45,6 @@ import javax.swing.JComponent
 import javax.swing.JMenuItem
 import javax.swing.JPopupMenu
 import javax.swing.ListSelectionModel
-import javax.swing.SwingConstants
 import javax.swing.Timer
 import kotlin.math.abs
 
@@ -73,13 +72,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private var barTarget = 0
     private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
     private var hunksExpanded = true
-    private var splitTarget = 0.42f
     private var filePressWasSelected = false
-    private val listModel = DefaultListModel<String>()
-    private val changeList = JBList(listModel)
-    private val hunkModel = DefaultListModel<String>()
-    private val hunkList = JBList(hunkModel)
+    private val fileRowTexts = ArrayList<String>()
+    private val hunkRowTexts = ArrayList<String>()
     private val hunkIds = ArrayList<String>()
+    private val accordionModel = DefaultListModel<AccordionRow>()
+    private val accordion = JBList(accordionModel)
     private val acceptSessionButton = PillButton("Accept all", emphasized = true)
     private val rejectSessionButton = PillButton("Reject all", emphasized = false)
     private val moreButton = PillButton("···", emphasized = false)
@@ -93,9 +91,6 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private var disposed = false
     private var showingEmpty = true
     private val center = JBPanel<JBPanel<*>>(BorderLayout())
-    private val filesSection = JBPanel<JBPanel<*>>(BorderLayout())
-    private val hunksSection = JBPanel<JBPanel<*>>(BorderLayout())
-    private val splitter = JBSplitter(true, 0.36f, 0.24f, 0.62f)
 
     internal val projectNameText: String
         get() = projectNameLabel.text
@@ -116,10 +111,10 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         get() = turnsLabel.text
 
     internal val changeRows: List<String>
-        get() = List(listModel.size()) { index -> listModel.getElementAt(index) }
+        get() = fileRowTexts.toList()
 
     internal val hunkRows: List<String>
-        get() = List(hunkModel.size()) { index -> hunkModel.getElementAt(index) }
+        get() = hunkRowTexts.toList()
 
     internal val reviewActions: JComponent
         get() = reviewActionPanel
@@ -130,68 +125,64 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         isOpaque = true
         preferredSize = JBUI.size(420, 520)
 
-        changeList.visibleRowCount = 4
-        changeList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        changeList.cellRenderer = FileChangeRenderer(project)
-        changeList.fixedCellHeight = JBUI.scale(58)
-        styleList(changeList)
-        hunkList.emptyText.text = "No hunks in this file"
-        hunkList.visibleRowCount = 5
-        hunkList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        hunkList.cellRenderer = HunkRenderer()
-        hunkList.fixedCellHeight = JBUI.scale(84)
-        styleList(hunkList)
+        accordion.visibleRowCount = 8
+        accordion.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        accordion.cellRenderer = AccordionRenderer(project)
+        accordion.fixedCellHeight = -1
+        styleList(accordion)
         chromeTimer.isRepeats = true
 
-        captureStateLabel.font = UIUtil.getLabelFont().deriveFont(java.awt.Font.PLAIN)
+        captureStateLabel.font = dev.local.aichangereviewer.editor.ReviewTheme.meta()
+        captureDot.preferredSize = java.awt.Dimension(JBUI.scale(8), JBUI.scale(8))
         statusChip.add(captureDot)
         statusChip.add(captureStateLabel)
         captureButton.addActionListener { toggleCapture() }
-        val topRow = JBPanel<JBPanel<*>>(BorderLayout()).apply {
-            isOpaque = false
-            add(statusChip, BorderLayout.WEST)
-            add(captureButton, BorderLayout.EAST)
-        }
         visualProgress.foreground = ReviewColors.captionText
         visualProgress.font = dev.local.aichangereviewer.editor.ReviewTheme.semibold()
-        val progressRow = JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(8), 0)).apply {
-            isOpaque = false
-            alignmentX = LEFT_ALIGNMENT
-            add(visualProgress, BorderLayout.NORTH)
-            add(progressBar, BorderLayout.SOUTH)
+        val headerRow = JBPanel<JBPanel<*>>(GridBagLayout()).apply { isOpaque = false }
+        val chipConstraints = GridBagConstraints().apply {
+            gridx = 0
+            gridy = 0
+            anchor = GridBagConstraints.CENTER
+            insets = JBUI.insetsRight(8)
         }
+        val progressConstraints = GridBagConstraints().apply {
+            gridx = 1
+            gridy = 0
+            weightx = 1.0
+            fill = GridBagConstraints.HORIZONTAL
+            anchor = GridBagConstraints.CENTER
+            insets = JBUI.insetsRight(8)
+        }
+        val stopConstraints = GridBagConstraints().apply {
+            gridx = 2
+            gridy = 0
+            anchor = GridBagConstraints.CENTER
+        }
+        headerRow.add(statusChip, chipConstraints)
+        headerRow.add(visualProgress, progressConstraints)
+        headerRow.add(captureButton, stopConstraints)
         turnsLabel.foreground = ReviewColors.mutedText
-        turnsLabel.font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
-        turnsLabel.alignmentX = LEFT_ALIGNMENT
+        turnsLabel.font = dev.local.aichangereviewer.editor.ReviewTheme.meta()
+        progressBar.alignmentX = LEFT_ALIGNMENT
         val headerBody = JBPanel<JBPanel<*>>().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
-            add(topRow)
+            add(headerRow)
             add(Box.createVerticalStrut(JBUI.scale(8)))
-            add(progressRow)
-            add(Box.createVerticalStrut(JBUI.scale(2)))
+            add(progressBar)
+            add(Box.createVerticalStrut(JBUI.scale(4)))
             add(turnsLabel)
         }
-        topRow.alignmentX = LEFT_ALIGNMENT
-        topRow.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(40))
-        progressRow.alignmentX = LEFT_ALIGNMENT
-        progressRow.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(28))
+        headerRow.alignmentX = LEFT_ALIGNMENT
+        headerRow.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(32))
+        progressBar.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(6))
+        turnsLabel.alignmentX = LEFT_ALIGNMENT
         val header = HeaderCard()
         header.add(headerBody, BorderLayout.CENTER)
 
-        filesSection.isOpaque = true
-        filesSection.background = UIUtil.getPanelBackground()
-        filesSection.minimumSize = JBUI.size(160, 96)
-        filesSection.add(sectionTitle("Files"), BorderLayout.NORTH)
-        filesSection.add(scroll(changeList), BorderLayout.CENTER)
-        hunksSection.isOpaque = true
-        hunksSection.background = UIUtil.getPanelBackground()
-        hunksSection.add(sectionTitle("Hunks"), BorderLayout.NORTH)
-        hunksSection.add(scroll(hunkList), BorderLayout.CENTER)
-        splitter.dividerWidth = JBUI.scale(10)
-        splitter.firstComponent = filesSection
         center.isOpaque = false
-        center.add(splitter, BorderLayout.CENTER)
+        center.add(scroll(accordion), BorderLayout.CENTER)
 
         reviewActionPanel.isOpaque = false
         reviewActionPanel.border = JBUI.Borders.empty(8, 4, 2, 4)
@@ -208,24 +199,28 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         add(reviewActionPanel, BorderLayout.SOUTH)
         project.service<EditorReviewHost>()
 
-        changeList.addListSelectionListener { event ->
+        accordion.addListSelectionListener { event ->
             if (rendering || event.valueIsAdjusting) {
                 return@addListSelectionListener
             }
-            val index = changeList.selectedIndex
-            selectedPath = snapshot.changes.getOrNull(index)?.path
-            selectedHunkId = null
-            renderHunks()
-        }
-        hunkList.addListSelectionListener { event ->
-            if (rendering || event.valueIsAdjusting) {
+            val index = accordion.selectedIndex
+            if (index < 0 || index >= accordionModel.size()) {
                 return@addListSelectionListener
             }
-            val index = hunkList.selectedIndex
-            selectedHunkId = hunkIds.getOrNull(index)
+            val row = accordionModel.getElementAt(index)
+            if (row.hunkIndex >= 0) {
+                selectedHunkId = hunkIds.getOrNull(row.hunkIndex)
+                return@addListSelectionListener
+            }
+            val path = snapshot.changes.getOrNull(row.fileIndex)?.path
+            if (path != null && path != selectedPath) {
+                selectedPath = path
+                selectedHunkId = null
+                hunksExpanded = true
+                rebuildAccordion()
+            }
         }
-        installHover(changeList, file = true)
-        installHover(hunkList, file = false)
+        installHover()
 
         val bus = project.messageBus.connect(this)
         bus.subscribe(
@@ -340,76 +335,99 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             val empty = snapshot.changes.isEmpty() && snapshot.skipped.isEmpty()
             renderEmpty(snapshot.state, empty)
             showBody(empty)
-            listModel.clear()
-            val stats = ArrayList<String>()
+            fileRowTexts.clear()
             for (change in snapshot.changes) {
-                listModel.addElement(fileRow(change))
-                stats.add(diffStat(change))
+                fileRowTexts.add(fileRow(change))
             }
             for (skipped in snapshot.skipped) {
-                listModel.addElement(skippedRow(skipped))
-                stats.add("")
+                fileRowTexts.add(skippedRow(skipped))
             }
-            changeList.putClientProperty(FILE_STATS, stats)
             val index = snapshot.changes.indexOfFirst { it.path == selectedPath }
             val select = when {
                 index >= 0 -> index
                 snapshot.changes.isNotEmpty() -> 0
                 else -> -1
             }
-            if (select >= 0) {
-                selectedPath = snapshot.changes[select].path
-                changeList.selectedIndex = select
-                changeList.ensureIndexIsVisible(select)
-            } else {
-                selectedPath = null
-                changeList.clearSelection()
+            selectedPath = if (select >= 0) snapshot.changes[select].path else null
+            if (selectedPath == null) {
+                selectedHunkId = null
             }
-            renderHunks()
+            rebuildAccordion()
             updateFooter()
         } finally {
             rendering = false
         }
     }
 
-    private fun renderHunks() {
+    private fun rebuildAccordion() {
         val change = selectedChange()
-        hunkModel.clear()
+        hunkRowTexts.clear()
         hunkIds.clear()
-        if (change == null) {
-            selectedHunkId = null
-            publishAlphas(emptyList())
-            return
-        }
-        val hunks = change.hunks.sortedWith(compareBy({ it.startOffset2 }, { it.startOffset1 }, { it.id }))
-        val alphas = ArrayList<Float>(hunks.size)
+        val hunks = change?.hunks?.sortedWith(compareBy({ it.startOffset2 }, { it.startOffset1 }, { it.id })).orEmpty()
         val seen = HashSet<String>()
         for (hunk in hunks) {
             hunkIds.add(hunk.id)
-            hunkModel.addElement(
-                "${hunk.lineLabel()}  ${hunk.kind}  ${hunk.status}  ${hunk.preview()}\u001f${miniDiff(hunk)}",
-            )
+            hunkRowTexts.add("${hunk.lineLabel()}  ${hunk.kind}  ${hunk.status}  ${hunk.preview()}\u001f${miniDiff(hunk)}")
             seen.add(hunk.id)
-            alphas.add(fadeFor(hunk))
+            fadeFor(hunk)
         }
         fade.keys.retainAll(seen)
         fadeTarget.keys.retainAll(seen)
-        publishAlphas(alphas)
-        val index = hunks.indexOfFirst { it.id == selectedHunkId }
+        if (selectedHunkId != null && hunks.none { it.id == selectedHunkId }) {
+            selectedHunkId = null
+        }
+        if (selectedHunkId == null && hunks.isNotEmpty() && hunksExpanded) {
+            selectedHunkId = hunks.first().id
+        }
+        val expandedLabel = if (hunksExpanded && change != null) {
+            FileChangeRenderer.parse(fileRow(change)).name
+        } else {
+            null
+        }
+        accordionModel.clear()
+        val stats = ArrayList<String>()
+        val alphas = ArrayList<Float>()
+        snapshot.changes.forEachIndexed { fileIndex, file ->
+            val text = fileRow(file)
+            accordionModel.addElement(AccordionRow(fileIndex, -1, text))
+            stats.add(diffStat(file))
+            alphas.add(1f)
+            if (file.path == selectedPath && hunksExpanded) {
+                hunks.forEachIndexed { hunkIndex, hunk ->
+                    accordionModel.addElement(AccordionRow(fileIndex, hunkIndex, hunkRowTexts[hunkIndex]))
+                    stats.add("")
+                    alphas.add(fade[hunk.id] ?: 1f)
+                }
+            }
+        }
+        snapshot.skipped.forEach { skipped ->
+            accordionModel.addElement(AccordionRow(-1, -1, skippedRow(skipped)))
+            stats.add("")
+            alphas.add(1f)
+        }
+        accordion.putClientProperty(FILE_STATS, stats)
+        accordion.putClientProperty(ROW_ALPHA, alphas)
+        accordion.putClientProperty(HUNKS_OPEN, expandedLabel)
+        val select = (0 until accordionModel.size()).firstOrNull { index ->
+            val row = accordionModel.getElementAt(index)
+            if (selectedHunkId != null && hunksExpanded) {
+                row.hunkIndex >= 0 && hunkIds.getOrNull(row.hunkIndex) == selectedHunkId
+            } else {
+                row.hunkIndex < 0 && snapshot.changes.getOrNull(row.fileIndex)?.path == selectedPath
+            }
+        } ?: -1
         rendering = true
         try {
-            if (index >= 0) {
-                hunkList.selectedIndex = index
-            } else if (hunks.isNotEmpty()) {
-                selectedHunkId = hunks[0].id
-                hunkList.selectedIndex = 0
+            if (select >= 0) {
+                accordion.selectedIndex = select
+                accordion.ensureIndexIsVisible(select)
             } else {
-                selectedHunkId = null
-                hunkList.clearSelection()
+                accordion.clearSelection()
             }
         } finally {
             rendering = false
         }
+        accordion.repaint()
     }
 
     private fun updateFooter() {
@@ -432,8 +450,8 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     }
 
     private fun publishAlphas(alphas: List<Float>) {
-        hunkList.putClientProperty(ROW_ALPHA, alphas)
-        hunkList.repaint()
+        accordion.putClientProperty(ROW_ALPHA, alphas)
+        accordion.repaint()
     }
 
     private fun turnsLine(sessionId: String?): String {
@@ -489,19 +507,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     }
 
     private fun miniDiff(hunk: ReviewHunk): String {
-        val before = previewLines(hunk.baselineText).map { "- $it" }
-        val after = previewLines(hunk.currentText).map { "+ $it" }
-        return (before + after).take(4).joinToString("\n")
-    }
-
-    private fun previewLines(text: String): List<String> {
-        if (text.isEmpty()) {
-            return emptyList()
-        }
-        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
-        val parts = normalized.split('\n')
-        val lines = if (parts.size > 1 && parts.last().isEmpty()) parts.dropLast(1) else parts
-        return lines.take(2)
+        return MiniDiff.format(hunk.kind, hunk.baselineText, hunk.currentText)
     }
 
     private fun fileRow(change: FileChange): String {
@@ -513,14 +519,16 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
 
     private fun styleCapture(state: CaptureState) {
         val capturing = state == CaptureState.CAPTURING
-        captureButton.text = if (capturing) "Stop" else "Start"
+        captureButton.text = if (capturing) "" else "Start"
         captureButton.emphasized = !capturing
+        captureButton.quiet = capturing
         captureButton.icon = IconLoader.getIcon(if (capturing) "/icons/stop.svg" else "/icons/start.svg", javaClass)
         captureButton.toolTipText = if (capturing) "Stop capture" else "Start capture"
+        captureButton.accessibleContext.accessibleName = if (capturing) "Stop" else "Start"
     }
 
     private fun renderEmpty(state: CaptureState, noChanges: Boolean) {
-        val empty = changeList.emptyText
+        val empty = accordion.emptyText
         empty.clear()
         if (!noChanges) {
             empty.text = "No file changes"
@@ -559,25 +567,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     }
 
     private fun showBody(empty: Boolean) {
-        val second = if (empty) null else hunksSection
-        if (splitter.secondComponent !== second) {
-            splitter.secondComponent = second
-        }
-        if (!empty) {
-            applyProportion(if (hunksExpanded) fileProportion(snapshot.changes.size) else 1f)
-        }
-        changeList.putClientProperty(HUNKS_OPEN, hunksExpanded && !empty)
         showingEmpty = empty
         center.revalidate()
         center.repaint()
     }
 
-    private fun fileProportion(files: Int): Float {
-        val rows = files.coerceIn(1, 4)
-        return (0.18f + rows * 0.08f).coerceIn(0.28f, 0.5f)
-    }
-
-    private fun styleList(list: JBList<String>) {
+    private fun styleList(list: JBList<*>) {
         val background = UIUtil.getListBackground()
         list.background = background
         list.foreground = UIUtil.getListForeground()
@@ -605,31 +600,32 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         menu.show(moreButton, 0, moreButton.height)
     }
 
-    private fun installHover(list: JBList<String>, file: Boolean) {
-        list.addMouseMotionListener(object : MouseMotionAdapter() {
+    private fun installHover() {
+        accordion.addMouseMotionListener(object : MouseMotionAdapter() {
             override fun mouseMoved(event: MouseEvent) {
-                val index = list.locationToIndex(event.point)
-                val bounds = if (index >= 0) list.getCellBounds(index, index) else null
+                val index = accordion.locationToIndex(event.point)
+                val bounds = if (index >= 0) accordion.getCellBounds(index, index) else null
                 val next = if (bounds != null && bounds.contains(event.point)) index else -1
-                if (list.getClientProperty(HOVER_INDEX) != next) {
-                    list.putClientProperty(HOVER_INDEX, next)
-                    list.repaint()
+                if (accordion.getClientProperty(HOVER_INDEX) != next) {
+                    accordion.putClientProperty(HOVER_INDEX, next)
+                    accordion.repaint()
                 }
             }
         })
-        list.addMouseListener(object : MouseAdapter() {
+        accordion.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
-                if (!file || event.button != MouseEvent.BUTTON1) {
+                if (event.button != MouseEvent.BUTTON1) {
                     return
                 }
-                val index = list.locationToIndex(event.point)
-                filePressWasSelected = index >= 0 && index == list.selectedIndex
+                val index = accordion.locationToIndex(event.point)
+                val row = if (index >= 0 && index < accordionModel.size()) accordionModel.getElementAt(index) else null
+                filePressWasSelected = row != null && row.hunkIndex < 0 && index == accordion.selectedIndex
             }
 
             override fun mouseExited(event: MouseEvent) {
-                if (list.getClientProperty(HOVER_INDEX) != -1) {
-                    list.putClientProperty(HOVER_INDEX, -1)
-                    list.repaint()
+                if (accordion.getClientProperty(HOVER_INDEX) != -1) {
+                    accordion.putClientProperty(HOVER_INDEX, -1)
+                    accordion.repaint()
                 }
             }
 
@@ -637,41 +633,42 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 if (event.button != MouseEvent.BUTTON1) {
                     return
                 }
-                val index = list.locationToIndex(event.point)
-                if (index < 0) {
+                val index = accordion.locationToIndex(event.point)
+                if (index < 0 || index >= accordionModel.size()) {
                     return
                 }
-                val bounds = list.getCellBounds(index, index) ?: return
+                val bounds = accordion.getCellBounds(index, index) ?: return
                 if (!bounds.contains(event.point)) {
                     return
                 }
-                val includeDiff = file
-                val actionable = if (file) fileActions(index) else hunkActions(index)
-                if (actionable) {
-                    val hit = RowChrome.hit(
-                        bounds.width,
-                        bounds.height,
-                        includeDiff,
-                        event.x - bounds.x,
-                        event.y - bounds.y,
-                    )
+                val row = accordionModel.getElementAt(index)
+                val file = row.hunkIndex < 0 && row.fileIndex >= 0
+                val localX = event.x - bounds.x
+                val localY = event.y - bounds.y
+                if (file && fileActions(row)) {
+                    val hit = RowChrome.hit(bounds.width, bounds.height, true, localX, localY)
                     if (hit != null) {
-                        if (file) performFile(index, hit) else performHunk(index, hit)
+                        performFile(row.fileIndex, hit)
                         return
                     }
                 }
-                if (file && event.clickCount == 1 && filePressWasSelected && index == list.selectedIndex) {
+                if (!file && row.hunkIndex >= 0 && hunkActions(row)) {
+                    val hit = RowChrome.hitCorner(bounds.width, localX, localY)
+                    if (hit != null) {
+                        performHunk(row.hunkIndex, hit)
+                        return
+                    }
+                }
+                if (file && event.clickCount == 1 && filePressWasSelected && index == accordion.selectedIndex) {
                     hunksExpanded = !hunksExpanded
-                    applyProportion(if (hunksExpanded) fileProportion(snapshot.changes.size) else 1f)
-                    list.putClientProperty(HUNKS_OPEN, hunksExpanded)
-                    list.repaint()
+                    rebuildAccordion()
                     return
                 }
                 if (event.clickCount == 2) {
                     if (file) {
-                        openListedChange(index)
-                    } else {
-                        selectedHunkId = hunkIds.getOrNull(index)
+                        openListedChange(row.fileIndex)
+                    } else if (row.hunkIndex >= 0) {
+                        selectedHunkId = hunkIds.getOrNull(row.hunkIndex)
                         openSelectedHunk()
                     }
                 }
@@ -679,15 +676,13 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         })
     }
 
-    private fun fileActions(index: Int): Boolean {
-        val row = listModel.getElementAt(index)
-        val pending = FileChangeRenderer.parse(row).badge.substringBefore('/').toIntOrNull() ?: 0
+    private fun fileActions(row: AccordionRow): Boolean {
+        val pending = FileChangeRenderer.parse(row.text).badge.substringBefore('/').toIntOrNull() ?: 0
         return pending > 0
     }
 
-    private fun hunkActions(index: Int): Boolean {
-        val row = hunkModel.getElementAt(index)
-        return row.split("  ").getOrNull(2) == HunkStatus.PENDING.name
+    private fun hunkActions(row: AccordionRow): Boolean {
+        return row.text.substringBefore('\u001f').split("  ").getOrNull(2) == HunkStatus.PENDING.name
     }
 
     private fun performFile(index: Int, action: RowAction) {
@@ -709,29 +704,11 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         }
     }
 
-    private fun sectionTitle(title: String): JBLabel {
-        return JBLabel(title).apply {
-            foreground = ReviewColors.mutedText
-            font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
-            border = JBUI.Borders.empty(6, 8, 2, 8)
-            horizontalAlignment = SwingConstants.LEFT
-        }
-    }
-
-    private fun scroll(list: JBList<String>): JBScrollPane {
+    private fun scroll(list: JBList<*>): JBScrollPane {
         return JBScrollPane(list).apply {
             border = JBUI.Borders.empty()
             viewport.background = UIUtil.getListBackground()
         }
-    }
-
-    private fun applyProportion(proportion: Float) {
-        splitTarget = proportion
-        if (!MotionGate.active(project) || abs(splitter.proportion - proportion) < 0.01f) {
-            splitter.proportion = proportion
-            return
-        }
-        kickChrome()
     }
 
     private fun kickChrome() {
@@ -764,7 +741,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             }
         }
         if (fading) {
-            val alphas = hunkIds.map { id -> fade[id] ?: 1f }
+            val alphas = ArrayList<Float>(accordionModel.size())
+            for (index in 0 until accordionModel.size()) {
+                val row = accordionModel.getElementAt(index)
+                val hunkId = hunkIds.getOrNull(row.hunkIndex)
+                alphas.add(if (hunkId == null) 1f else fade[hunkId] ?: 1f)
+            }
             publishAlphas(alphas)
         }
         val pulsing = snapshot.state == CaptureState.CAPTURING && MotionGate.active(project)
@@ -772,14 +754,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             captureDot.phase = CaptureDot.pulse(System.currentTimeMillis())
             captureDot.repaint()
         }
-        val splitDelta = splitTarget - splitter.proportion
-        val splitting = abs(splitDelta) > 0.008f
-        if (splitting) {
-            splitter.proportion = Motion.mix(splitter.proportion, splitTarget, 0.35f)
-        } else if (splitter.proportion != splitTarget) {
-            splitter.proportion = splitTarget
-        }
-        if (delta == 0 && !pulsing && !fading && !splitting) {
+        if (delta == 0 && !pulsing && !fading) {
             chromeTimer.stop()
         }
     }

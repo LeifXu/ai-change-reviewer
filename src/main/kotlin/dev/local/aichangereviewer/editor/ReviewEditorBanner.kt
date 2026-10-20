@@ -5,6 +5,8 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.event.CaretEvent
 import com.intellij.openapi.editor.event.CaretListener
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.editor.event.VisibleAreaEvent
 import com.intellij.openapi.editor.event.VisibleAreaListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -96,8 +98,12 @@ internal object ReviewToolbarHost {
         val show = service.state == CaptureState.CAPTURING &&
             service.changes.any { it.path == path && it.hunks.isNotEmpty() }
         if (!show) {
-            installed?.let { detach(editor, it) }
+            installed?.let { conceal(editor, it) }
             return
+        }
+        if (installed != null) {
+            installed.concealing = false
+            installed.bar.cancelConceal()
         }
         val bar = installed?.bar ?: install(project, editor, path, parent)
         bar.refresh(project, editor, path)
@@ -123,6 +129,14 @@ internal object ReviewToolbarHost {
         val overlay = ReviewToolbarOverlay(editor, bar)
         val installed = InstalledToolbar(bar, overlay)
         editor.putUserData(KEY, installed)
+        reserveTail(editor, installed)
+        val typing = object : DocumentListener {
+            override fun documentChanged(event: DocumentEvent) {
+                bar.noteTyping()
+            }
+        }
+        editor.document.addDocumentListener(typing, parent)
+        installed.typing = typing
         val anchor = editor.component
         val mover = object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent) = overlay.relayout()
@@ -195,6 +209,10 @@ internal object ReviewToolbarHost {
             return
         }
         editor.putUserData(KEY, null)
+        if (!editor.isDisposed) {
+            installed.typing?.let { editor.document.removeDocumentListener(it) }
+            releaseTail(editor, installed)
+        }
         val anchor = if (editor.isDisposed) null else editor.component
         installed.mover?.let { anchor?.removeComponentListener(it) }
         installed.hierarchy?.let { anchor?.removeHierarchyListener(it) }
@@ -216,6 +234,45 @@ internal object ReviewToolbarHost {
         var hierarchy: HierarchyListener? = null
         var visible: VisibleAreaListener? = null
         var caret: CaretListener? = null
+        var typing: DocumentListener? = null
+        var extraLines: Int? = null
+        var concealing: Boolean = false
+    }
+
+    private fun conceal(editor: Editor, installed: InstalledToolbar) {
+        if (installed.concealing) {
+            return
+        }
+        installed.concealing = true
+        installed.bar.conceal {
+            if (editor.getUserData(KEY) === installed) {
+                detach(editor, installed)
+            }
+        }
+    }
+
+    /**
+     * Leaves a few blank lines under the last row so the capsule can sit in
+     * that margin instead of covering the last visible line of code.
+     */
+    private fun reserveTail(editor: Editor, installed: InstalledToolbar) {
+        if (installed.extraLines != null || editor.isDisposed) {
+            return
+        }
+        val settings = editor.settings
+        installed.extraLines = settings.additionalLinesCount
+        val need = 3
+        if (settings.additionalLinesCount < need) {
+            settings.additionalLinesCount = need
+        }
+    }
+
+    private fun releaseTail(editor: Editor, installed: InstalledToolbar) {
+        val previous = installed.extraLines ?: return
+        installed.extraLines = null
+        if (!editor.isDisposed) {
+            editor.settings.additionalLinesCount = previous
+        }
     }
 }
 
@@ -283,7 +340,7 @@ internal class ReviewToolbarOverlay(
         repaint()
     }
 
-    override fun contains(x: Int, y: Int): Boolean = bar.bounds.contains(x, y)
+    override fun contains(x: Int, y: Int): Boolean = bar.acceptsHits() && bar.bounds.contains(x, y)
 }
 
 /**
@@ -303,6 +360,8 @@ internal class ReviewFloatingToolbar(
     private val reject = PillLink("Reject file", PillTone.NEUTRAL, enabled) { ReviewOperations.rejectFile(project, path) }
     private var shown = 1f
     private var shownTarget = 1f
+    private var quietUntil = 0L
+    private var onHidden: (() -> Unit)? = null
     private val timer = Timer(Motion.FRAME_MS) { stepReveal() }
 
     init {
@@ -343,9 +402,13 @@ internal class ReviewFloatingToolbar(
         refresh(project, editor, filePath)
     }
 
+    fun acceptsHits(): Boolean = shown > 0.08f
+
     fun reveal() {
+        onHidden = null
         if (!MotionGate.active(project)) {
             shown = 1f
+            shownTarget = 1f
             return
         }
         shown = 0f
@@ -354,6 +417,42 @@ internal class ReviewFloatingToolbar(
             timer.start()
         }
         repaint()
+    }
+
+    fun cancelConceal() {
+        if (onHidden == null) {
+            return
+        }
+        onHidden = null
+        shownTarget = 1f
+        if (MotionGate.active(project) && !timer.isRunning) {
+            timer.start()
+        }
+    }
+
+    /** Fades the capsule away, then runs [done]. Tests take the instant path. */
+    fun conceal(done: () -> Unit) {
+        if (!MotionGate.active(project)) {
+            shown = 0f
+            shownTarget = 0f
+            done()
+            return
+        }
+        onHidden = done
+        shownTarget = 0f
+        if (!timer.isRunning) {
+            timer.start()
+        }
+    }
+
+    fun noteTyping() {
+        if (!MotionGate.active(project)) {
+            return
+        }
+        quietUntil = System.currentTimeMillis() + TYPING_QUIET_MS
+        if (!timer.isRunning) {
+            timer.start()
+        }
     }
 
     fun stopMotion() {
@@ -408,9 +507,21 @@ internal class ReviewFloatingToolbar(
     }
 
     private fun stepReveal() {
-        shown = (shown + 16f / Motion.ENTER_MS).coerceAtMost(shownTarget)
-        if (shown >= shownTarget - 0.01f) {
-            shown = shownTarget
+        val typing = System.currentTimeMillis() < quietUntil
+        val target = if (typing) 0f else shownTarget
+        shown = Motion.mix(shown, target, 0.35f)
+        if (kotlin.math.abs(shown - target) < 0.02f) {
+            shown = target
+        }
+        if (!typing && onHidden != null && shown <= 0.02f) {
+            timer.stop()
+            val done = onHidden
+            onHidden = null
+            done?.invoke()
+            return
+        }
+        val settling = typing || onHidden != null || kotlin.math.abs(shown - shownTarget) > 0.02f
+        if (!settling) {
             timer.stop()
         }
         repaint()
@@ -434,6 +545,8 @@ internal class ReviewFloatingToolbar(
             val shortcut = KeymapUtil.getFirstKeyboardShortcutText(actionId)
             return if (shortcut.isBlank()) label else "$label ($shortcut)"
         }
+
+        private const val TYPING_QUIET_MS: Long = 800
     }
 }
 

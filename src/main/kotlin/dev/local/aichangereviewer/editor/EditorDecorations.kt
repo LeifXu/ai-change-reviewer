@@ -41,6 +41,7 @@ internal class EditorDecorations(
     private val timer = Timer(Motion.FRAME_MS) { tick(System.currentTimeMillis()) }
     private var pointerRenderer: ReviewControlsRenderer? = null
     private var hoverOffset: Int? = null
+    private var cluster: HunkClusterOverlay? = null
     private val caretListener = object : CaretListener {
         override fun caretPositionChanged(event: CaretEvent) {
             updateFocus()
@@ -100,9 +101,14 @@ internal class EditorDecorations(
                 continue
             }
             val renderer = inlay.renderer as? ReviewControlsRenderer ?: continue
+            if (renderer.paintedByOverlay) {
+                continue
+            }
             val bounds = inlay.bounds ?: continue
-            if (point.y >= bounds.y && point.y < bounds.y + bounds.height) {
-                return LocatedControl(renderer, point.x - bounds.x)
+            val left = bounds.x + renderer.paintShift
+            val width = renderer.calcWidthInPixels(inlay).coerceAtLeast(bounds.width)
+            if (point.y >= bounds.y && point.y < bounds.y + bounds.height && point.x >= left && point.x < left + width) {
+                return LocatedControl(renderer, point.x - left)
             }
         }
         return null
@@ -138,6 +144,12 @@ internal class EditorDecorations(
                 repaintControls(mark.renderer)
             }
         }
+        syncCluster()
+    }
+
+    fun repaintCluster(renderer: ReviewControlsRenderer) {
+        cluster?.repaint()
+        repaintControls(renderer)
     }
 
     fun hover(active: ReviewControlsRenderer?, control: HunkControl?) {
@@ -151,6 +163,7 @@ internal class EditorDecorations(
         }
         if (changed || controlMarks.any { it.renderer.hover.moving(now) }) {
             repaintControls(active)
+            cluster?.repaint()
             kick()
         }
     }
@@ -166,6 +179,8 @@ internal class EditorDecorations(
             return
         }
         disposed = true
+        cluster?.let { HunkClusterHost.detach(editor, it) }
+        cluster = null
         if (!editor.isDisposed) {
             clearMarkers()
         } else {
@@ -480,6 +495,7 @@ internal class EditorDecorations(
         deletedMarks.clear()
         controlMarks.clear()
         slots.clear()
+        cluster?.follow(null)
     }
 
     private fun syncGreen(hunk: ReviewHunk) {
@@ -710,6 +726,7 @@ internal class EditorDecorations(
             for (mark in controlMarks) {
                 repaintControls(mark.renderer)
             }
+            cluster?.repaint()
         }
         if (!busy) {
             timer.stop()
@@ -769,6 +786,31 @@ internal class EditorDecorations(
         val height = max(top, bottom) - y + editor.lineHeight
         val area = editor.scrollingModel.visibleArea
         editor.contentComponent.repaint(area.x, y, area.width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+
+    private fun syncCluster() {
+        if (disposed || editor.isDisposed) {
+            return
+        }
+        if (cluster == null) {
+            cluster = runCatching { HunkClusterHost.install(editor, this) }.getOrNull()
+        }
+        val overlay = cluster ?: return
+        val host = overlay.parent
+        if (host != null && (overlay.width != host.width || overlay.height != host.height)) {
+            overlay.setBounds(0, 0, host.width, host.height)
+        }
+        val focused = controlMarks.firstOrNull { it.renderer === pointerRenderer && it.renderer.expanded }
+            ?: controlMarks.firstOrNull { it.renderer.expanded && it.renderer.reveal > 0.04f }
+        for (mark in controlMarks) {
+            if (focused == null || mark !== focused) {
+                mark.renderer.paintedByOverlay = false
+            }
+        }
+        overlay.follow(focused)
+        if (focused != null) {
+            repaintControls(focused.renderer)
+        }
     }
 
     private fun repaintControls(renderer: ReviewControlsRenderer?) {

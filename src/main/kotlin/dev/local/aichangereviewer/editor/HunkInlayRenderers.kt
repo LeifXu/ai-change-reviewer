@@ -75,7 +75,7 @@ internal class DeletedLinesRenderer(
             if (shown < 0.999f) {
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
             }
-            val span = InlayPaint.span(editor, targetRegion)
+            val span = InlayPaint.visibleSpan(editor, targetRegion)
             canvas.color = ReviewColors.deletedBackground(editor)
             canvas.fillRect(targetRegion.x, targetRegion.y, span, targetRegion.height)
             canvas.color = ReviewColors.deletedGutter(editor)
@@ -87,16 +87,18 @@ internal class DeletedLinesRenderer(
             canvas.color = ReviewColors.deletedForeground(editor)
             val metrics = canvas.fontMetrics
             val lineHeight = editor.lineHeight.coerceAtLeast(16)
-            val textWidth = (span - 20).coerceAtLeast(8)
+            val leftPad = JBUI.scale(12)
+            val textWidth = InlayPaint.textLimit(span, leftPad)
             var baseline = targetRegion.y + metrics.ascent + ((lineHeight - metrics.height) / 2).coerceAtLeast(0)
             var consumed = 0
             for (line in lines) {
                 if (baseline > targetRegion.y + targetRegion.height) {
                     break
                 }
-                paintEmphasis(canvas, metrics, targetRegion.x + 12, baseline, line, consumed)
+                val fitted = InlayPaint.fit(metrics, line, textWidth)
+                paintEmphasis(canvas, metrics, targetRegion.x + leftPad, baseline, line, consumed)
                 canvas.color = ReviewColors.deletedForeground(editor)
-                canvas.drawString(InlayPaint.fit(metrics, line, textWidth), targetRegion.x + 12, baseline)
+                canvas.drawString(fitted, targetRegion.x + leftPad, baseline)
                 consumed += line.length + 1
                 baseline += lineHeight
             }
@@ -211,10 +213,20 @@ internal class ReviewControlsRenderer(
         return boxes
     }
 
-    private fun acceptLabel(): String {
-        val shortcut = KeymapUtil.getFirstKeyboardShortcutText(actionId(HunkControl.ACCEPT))
-        return if (shortcut.isBlank()) "Accept" else "Accept $shortcut"
-    }
+    /**
+     * The pill stays the word Accept. The shortcut lives on the tooltip so a
+     * narrow editor cannot cut the hint off mid-glyph.
+     */
+    private fun acceptLabel(): String = "Accept"
+
+    /**
+     * True when an overlay is painting this cluster inside the visible editor.
+     * The inlay then draws nothing, so the two copies do not stack.
+     */
+    var paintedByOverlay: Boolean = false
+
+    /** Horizontal nudge applied when the pills would leave the visible editor. */
+    var paintShift: Int = 0
 
     fun controlAt(editor: Editor, relativeX: Int): HunkControl? {
         return layout(editor).firstOrNull { relativeX >= it.x && relativeX < it.x + it.width }?.control
@@ -265,17 +277,37 @@ internal class ReviewControlsRenderer(
             val metrics = canvas.fontMetrics
             val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
-            if (!expanded || reveal < 0.04f) {
+            if (!expanded || reveal < 0.04f || paintedByOverlay) {
                 return
             }
             val boxes = layout(editor)
+            val last = boxes.last()
+            val clusterWidth = last.x + last.width
+            val visible = editor.scrollingModel.visibleArea
+            val shift = if (visible.width > 0) {
+                val origin = ClusterPlacement.origin(
+                    naturalX = targetRegion.x,
+                    clusterWidth = clusterWidth,
+                    visibleLeft = visible.x,
+                    visibleRight = visible.x + visible.width,
+                    pad = JBUI.scale(8),
+                )
+                origin - targetRegion.x
+            } else {
+                0
+            }
+            paintShift = shift
+            if (shift != 0) {
+                canvas.clip = null
+                canvas.clipRect(visible.x, targetRegion.y, visible.width, targetRegion.height)
+            }
             val now = System.currentTimeMillis()
             val arc = pillHeight
             for ((control, label) in LABELS) {
                 val box = boxes.first { it.control == control }
                 val hoverAmount = hover.amount(control, now)
                 val pressed = hover.isPressed(control)
-                val x = targetRegion.x + box.x
+                val x = targetRegion.x + box.x + shift
                 canvas.color = ReviewColors.pillFill(control, hoverAmount, pressed)
                 canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
                 if (control != HunkControl.DIFF || hoverAmount > 0.04f) {
@@ -357,14 +389,53 @@ internal class GutterMark(
     }
 }
 
+/**
+ * Where a line-end cluster sits.
+ *
+ * [naturalX] is just after the code. When that plus the cluster width runs past
+ * the visible editor, the cluster moves to the visible right edge instead of
+ * being cut off.
+ */
+internal object ClusterPlacement {
+    fun origin(naturalX: Int, clusterWidth: Int, visibleLeft: Int, visibleRight: Int, pad: Int): Int {
+        val room = visibleRight - pad
+        if (naturalX + clusterWidth <= room) {
+            return naturalX
+        }
+        return (room - clusterWidth).coerceAtLeast(visibleLeft + pad)
+    }
+}
+
 internal object InlayPaint {
     const val SCROLL_NEUTRAL: Int = 1
 
     fun span(editor: Editor, target: Rectangle): Int {
-        val component = editor.contentComponent.width - target.x
+        return visibleSpan(editor, target)
+    }
+
+    /**
+     * Width from the inlay's left edge to the visible editor's right edge.
+     *
+     * The content component can be only as wide as the current text. Deleted
+     * lines are often longer, so the span follows the viewport, and the paint
+     * stops on that edge instead of drawing under the next panel.
+     */
+    fun visibleSpan(editor: Editor, target: Rectangle): Int {
         val visible = editor.scrollingModel.visibleArea
-        val visibleSpan = if (visible.width > 0) visible.x + visible.width - target.x else 0
-        return maxOf(component, visibleSpan, target.width, 1)
+        val component = (editor.contentComponent.width - target.x).coerceAtLeast(0)
+        val visibleSpan = if (visible.width > 0) {
+            (visible.x + visible.width - target.x).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val edge = if (visibleSpan > 0) visibleSpan else component
+        return maxOf(edge, target.width, 1)
+    }
+
+    /** Text width that ends on a padding boundary inside [span]. */
+    fun textLimit(span: Int, leftPad: Int): Int {
+        val endPad = JBUI.scale(8)
+        return (span - leftPad - endPad).coerceAtLeast(8)
     }
 
     fun fit(metrics: FontMetrics, text: String, maxWidth: Int): String {
@@ -374,8 +445,8 @@ internal object InlayPaint {
         val ellipsis = "…"
         var end = text.length
         while (end > 0 && metrics.stringWidth(text.substring(0, end) + ellipsis) > maxWidth) {
-            end -= 1
+            end = if (end > 1) text.offsetByCodePoints(end, -1) else 0
         }
-        return text.substring(0, end) + ellipsis
+        return if (end <= 0) ellipsis else text.substring(0, end) + ellipsis
     }
 }
