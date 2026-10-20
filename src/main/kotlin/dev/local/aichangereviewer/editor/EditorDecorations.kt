@@ -5,6 +5,7 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.event.CaretEvent
 import com.intellij.openapi.editor.event.CaretListener
+import com.intellij.openapi.editor.ex.RangeHighlighterEx
 import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.RangeHighlighter
@@ -186,6 +187,15 @@ internal class EditorDecorations(
         overflowRenderer = renderer
     }
 
+    fun controlInlayBounds(renderer: ReviewControlsRenderer): java.awt.Rectangle? {
+        val inlay = inlays.firstOrNull { it.renderer === renderer && it.isValid } ?: return null
+        val bounds = inlay.bounds ?: return null
+        if (bounds.width <= 0 || bounds.height <= 0) {
+            return null
+        }
+        return bounds
+    }
+
     fun overflowBounds(): java.awt.Rectangle? {
         val inlay = overflowInlay ?: return null
         if (!inlay.isValid) {
@@ -325,6 +335,10 @@ internal class EditorDecorations(
         )
         highlighter.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
         highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.GREEN)
+        // The painter fills one more space after the line with this color. An
+        // opaque mix still comes out more saturated there, so the stripe is off
+        // and the line tint stays uniform.
+        (highlighter as? RangeHighlighterEx)?.isAfterEndOfLine = false
         val gutter = ReviewColors.gutterFor(editor, hunk.kind)
         highlighter.setErrorStripeMarkColor(gutter)
         highlighter.errorStripeTooltip = if (hunk.kind == HunkKind.MODIFIED) "Modified" else "Added"
@@ -395,6 +409,7 @@ internal class EditorDecorations(
                 )
                 highlighter.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
                 highlighter.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.WORD)
+                (highlighter as? RangeHighlighterEx)?.isAfterEndOfLine = false
                 highlighters.add(highlighter)
             }
         }

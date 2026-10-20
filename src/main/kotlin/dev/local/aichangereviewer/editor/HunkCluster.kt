@@ -168,7 +168,23 @@ internal class HunkClusterOverlay(
         val pad = JBUI.scale(8)
         val naturalX = inOverlay.x + pad
         val visibleRight = visibleInOverlay.x + visibleInOverlay.width
-        val fits = ClusterPlacement.fits(naturalX, clusterWidth, visibleRight, pad)
+        val placed = decorations.controlInlayBounds(active.renderer)
+        if (placed != null && placed.width > JBUI.scale(8)) {
+            val placedX = SwingUtilities.convertPoint(content, placed.location, this).x
+            if (placedX + 2 < inOverlay.x) {
+                active.renderer.forceOverflow = true
+            }
+        }
+        val geometryFits = ClusterPlacement.fits(naturalX, clusterWidth, visibleRight, pad)
+        if (!geometryFits) {
+            active.renderer.forceOverflow = true
+        } else if (active.renderer.forceOverflow) {
+            val spare = visibleRight - pad - (naturalX + clusterWidth)
+            if (spare > JBUI.scale(24)) {
+                active.renderer.forceOverflow = false
+            }
+        }
+        val fits = geometryFits && !active.renderer.forceOverflow
         val wasInline = active.renderer.inline
         active.renderer.inline = fits
         if (wasInline != fits) {

@@ -234,6 +234,12 @@ internal class ReviewControlsRenderer(
     /** Kept at 0. Pills are never shifted back over the glyphs. */
     var paintShift: Int = 0
 
+    /**
+     * The editor clamped the after-line-end inlay back onto the glyphs.
+     * Stay on the overflow row until the viewport has real spare room.
+     */
+    var forceOverflow: Boolean = false
+
     fun controlAt(editor: Editor, relativeX: Int): HunkControl? {
         return layout(editor).firstOrNull { relativeX >= it.x && relativeX < it.x + it.width }?.control
     }
@@ -285,6 +291,13 @@ internal class ReviewControlsRenderer(
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
             paintShift = 0
             if (!expanded || !inline || reveal < 0.04f || paintedByOverlay) {
+                return
+            }
+            val caretX = editor.visualPositionToXY(
+                editor.offsetToVisualPosition(inlay.offset, true, false),
+            ).x
+            if (targetRegion.x < caretX - 1) {
+                forceOverflow = true
                 return
             }
             val boxes = layout(editor)
