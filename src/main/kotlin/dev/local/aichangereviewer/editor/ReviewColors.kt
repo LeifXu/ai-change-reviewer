@@ -119,7 +119,16 @@ internal object ReviewColors {
 
     fun lineTint(editor: Editor, kind: HunkKind): Color {
         val full = if (kind == HunkKind.MODIFIED) modifiedBackground(editor) else addedBackground(editor)
-        return Motion.withAlpha(full, ReviewTheme.LINE_TINT)
+        // Opaque mix. A translucent highlighter is painted again after the line
+        // end with its raw RGB, which shows up as a saturated block.
+        return opaqueTint(full, editor.colorsScheme.defaultBackground, ReviewTheme.LINE_TINT)
+    }
+
+    /** Mix [amount] of [color] into [background] and keep the result opaque. */
+    fun opaqueTint(color: Color, background: Color, amount: Float): Color {
+        val base = Color(background.red, background.green, background.blue)
+        val ink = Color(color.red, color.green, color.blue)
+        return Motion.mix(base, ink, amount)
     }
 
     fun wordTint(editor: Editor, kind: HunkKind): Color {

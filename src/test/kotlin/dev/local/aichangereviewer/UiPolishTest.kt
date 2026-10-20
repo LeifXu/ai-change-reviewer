@@ -3,6 +3,8 @@ package dev.local.aichangereviewer
 import com.intellij.openapi.components.service
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.local.aichangereviewer.editor.ClusterPlacement
+import dev.local.aichangereviewer.editor.ReviewColors
+import java.awt.Color
 import dev.local.aichangereviewer.editor.HunkControl
 import dev.local.aichangereviewer.editor.MotionGate
 import dev.local.aichangereviewer.editor.ReviewControlsRenderer
@@ -76,6 +78,17 @@ class UiPolishTest : BasePlatformTestCase() {
         assertTrue(lines.any { it.startsWith("- ") })
         assertTrue(lines.any { it.startsWith("+ ") })
         assertTrue(lines.last().contains("more"))
+    }
+
+    fun testLineTintIsAnOpaqueMixOfTheEditorBackground() {
+        val background = Color(25, 26, 28)
+        val ink = Color(170, 222, 170)
+        assertEquals(background.rgb, ReviewColors.opaqueTint(ink, background, 0f).rgb)
+        assertEquals(ink.rgb, ReviewColors.opaqueTint(ink, background, 1f).rgb)
+        val soft = ReviewColors.opaqueTint(ink, background, 0.22f)
+        assertEquals(255, soft.alpha)
+        assertTrue(soft.green < ink.green)
+        assertTrue(soft.green > background.green)
     }
 
     fun testClusterStaysAfterTheTextAndRefusesToCoverIt() {
