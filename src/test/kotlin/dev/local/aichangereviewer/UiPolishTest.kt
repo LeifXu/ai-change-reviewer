@@ -70,6 +70,13 @@ class UiPolishTest : BasePlatformTestCase() {
         assertFalse(text.contains("more"))
     }
 
+    fun testBlankDeletedLineIsLabeled() {
+        val text = MiniDiff.format(HunkKind.DELETED, "func second()\n\n", "")
+        assertTrue(text.contains("- func second()"))
+        assertTrue(text.contains("- ⏎"))
+        assertFalse(text.lines().any { it == "-" || it == "- " })
+    }
+
     fun testModifiedMiniDiffCapsWithAMoreLine() {
         val before = (1..6).joinToString("\n") { "old$it" } + "\n"
         val after = (1..5).joinToString("\n") { "new$it" } + "\n"

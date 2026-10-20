@@ -12,8 +12,8 @@ internal object MiniDiff {
     const val MAX_LINES: Int = 4
 
     fun format(kind: HunkKind, baseline: String, current: String): String {
-        val removed = lines(baseline).map { "- $it" }
-        val added = lines(current).map { "+ $it" }
+        val removed = lines(baseline).map { tagged("-", it) }
+        val added = lines(current).map { tagged("+", it) }
         val both = kind == HunkKind.MODIFIED && removed.isNotEmpty() && added.isNotEmpty()
         if (!both) {
             val side = if (added.isNotEmpty()) added else removed
@@ -40,6 +40,11 @@ internal object MiniDiff {
         val shown = rows.take(MAX_LINES - 1)
         val hidden = rows.size - shown.size
         return (shown + "… $hidden more").joinToString("\n")
+    }
+
+    private fun tagged(prefix: String, line: String): String {
+        val body = if (line.isEmpty()) "⏎" else line
+        return "$prefix $body"
     }
 
     private fun lines(text: String): List<String> {

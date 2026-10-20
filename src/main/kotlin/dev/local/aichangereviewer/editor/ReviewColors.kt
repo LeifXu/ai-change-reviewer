@@ -64,6 +64,8 @@ internal object ReviewColors {
     val modifiedGutterDark: Color = Color(0x6C, 0xB6, 0xFF)
     val headerFill: Color = JBColor(Color(255, 255, 255, 210), Color(255, 255, 255, 16))
     val headerBorder: Color = JBColor(Color(0, 0, 0, 22), Color(255, 255, 255, 28))
+    val cardFill: Color = JBColor(Color(0xF6, 0xF8, 0xFA), Color(255, 255, 255, 16))
+    val cardLine: Color = JBColor(Color(0, 0, 0, 22), Color(255, 255, 255, 28))
     val chipFill: Color = JBColor(Color(0, 0, 0, 10), Color(255, 255, 255, 18))
 
     fun pillFill(control: HunkControl, hover: Float, pressed: Boolean): Color {

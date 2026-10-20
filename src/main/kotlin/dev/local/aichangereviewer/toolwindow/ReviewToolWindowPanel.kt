@@ -72,6 +72,8 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private var barTarget = 0
     private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
     private var hunksExpanded = true
+    private var chevron = 1f
+    private var chevronTarget = 1f
     private var filePressWasSelected = false
     private val fileRowTexts = ArrayList<String>()
     private val hunkRowTexts = ArrayList<String>()
@@ -164,6 +166,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         headerRow.add(captureButton, stopConstraints)
         turnsLabel.foreground = ReviewColors.mutedText
         turnsLabel.font = dev.local.aichangereviewer.editor.ReviewTheme.meta()
+        turnsLabel.border = JBUI.Borders.emptyTop(2)
         progressBar.alignmentX = LEFT_ALIGNMENT
         val headerBody = JBPanel<JBPanel<*>>().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -171,7 +174,6 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             add(headerRow)
             add(Box.createVerticalStrut(JBUI.scale(8)))
             add(progressBar)
-            add(Box.createVerticalStrut(JBUI.scale(4)))
             add(turnsLabel)
         }
         headerRow.alignmentX = LEFT_ALIGNMENT
@@ -408,6 +410,14 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         accordion.putClientProperty(FILE_STATS, stats)
         accordion.putClientProperty(ROW_ALPHA, alphas)
         accordion.putClientProperty(HUNKS_OPEN, expandedLabel)
+        chevronTarget = if (expandedLabel != null) 1f else 0f
+        if (!MotionGate.active(project)) {
+            chevron = chevronTarget
+        }
+        accordion.putClientProperty(CHEVRON_AMOUNT, chevron)
+        if (chevron != chevronTarget) {
+            kickChrome()
+        }
         val select = (0 until accordionModel.size()).firstOrNull { index ->
             val row = accordionModel.getElementAt(index)
             if (selectedHunkId != null && hunksExpanded) {
@@ -726,7 +736,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         if (delta != 0) {
             val step = maxOf(8, abs(delta) / 6)
             barValue = if (abs(delta) <= step) barTarget else barValue + step * delta.sign()
-            progressBar.fraction = Motion.spring(barValue / 1000f)
+            progressBar.fraction = barValue / 1000f
             progressBar.repaint()
         }
         var fading = false
@@ -749,12 +759,24 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             }
             publishAlphas(alphas)
         }
+        var turning = false
+        if (abs(chevron - chevronTarget) > 0.02f) {
+            chevron = Motion.mix(chevron, chevronTarget, 0.45f)
+            turning = true
+        } else if (chevron != chevronTarget) {
+            chevron = chevronTarget
+            turning = true
+        }
+        if (turning) {
+            accordion.putClientProperty(CHEVRON_AMOUNT, chevron)
+            accordion.repaint()
+        }
         val pulsing = snapshot.state == CaptureState.CAPTURING && MotionGate.active(project)
         if (pulsing) {
             captureDot.phase = CaptureDot.pulse(System.currentTimeMillis())
             captureDot.repaint()
         }
-        if (delta == 0 && !pulsing && !fading) {
+        if (delta == 0 && !pulsing && !fading && !turning) {
             chromeTimer.stop()
         }
     }
