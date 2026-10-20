@@ -42,6 +42,8 @@ internal class EditorDecorations(
     private var pointerRenderer: ReviewControlsRenderer? = null
     private var hoverOffset: Int? = null
     private var cluster: HunkClusterOverlay? = null
+    private var overflowInlay: Inlay<*>? = null
+    private var overflowRenderer: ReviewControlsRenderer? = null
     private val caretListener = object : CaretListener {
         override fun caretPositionChanged(event: CaretEvent) {
             updateFocus()
@@ -152,6 +154,63 @@ internal class EditorDecorations(
         repaintControls(renderer)
     }
 
+    /**
+     * Shows or hides the empty block row that hosts Accept / Reject when the
+     * pills do not fit after the code. The row is not part of [inlays] so a
+     * width refresh of the line-end inlay does not dispose it.
+     */
+    fun showOverflow(renderer: ReviewControlsRenderer?) {
+        if (disposed || editor.isDisposed || renderer == null || !renderer.expanded) {
+            clearOverflow()
+            return
+        }
+        val mark = controlMarks.find { it.renderer === renderer } ?: run {
+            clearOverflow()
+            return
+        }
+        val existing = overflowInlay
+        if (overflowRenderer === renderer && existing != null && existing.isValid && existing.offset == mark.offset) {
+            return
+        }
+        clearOverflow()
+        val inlay = editor.inlayModel.addBlockElement(
+            mark.offset.coerceIn(0, editor.document.textLength),
+            true,
+            false,
+            0,
+            OverflowControlsRow(),
+        ) ?: return
+        inlay.putUserData(EditorReviewKeys.HUNK_ID, renderer.hunkId)
+        inlay.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.CONTROLS)
+        overflowInlay = inlay
+        overflowRenderer = renderer
+    }
+
+    fun overflowBounds(): java.awt.Rectangle? {
+        val inlay = overflowInlay ?: return null
+        if (!inlay.isValid) {
+            return null
+        }
+        return inlay.bounds
+    }
+
+    fun refreshControlWidth(renderer: ReviewControlsRenderer) {
+        if (editor.isDisposed) {
+            return
+        }
+        val inlay = inlays.firstOrNull { it.renderer === renderer && it.isValid } ?: return
+        inlay.update()
+    }
+
+    private fun clearOverflow() {
+        val inlay = overflowInlay
+        overflowInlay = null
+        overflowRenderer = null
+        if (inlay != null && inlay.isValid && !editor.isDisposed) {
+            Disposer.dispose(inlay)
+        }
+    }
+
     fun hover(active: ReviewControlsRenderer?, control: HunkControl?) {
         val now = System.currentTimeMillis()
         var changed = false
@@ -179,6 +238,7 @@ internal class EditorDecorations(
             return
         }
         disposed = true
+        clearOverflow()
         cluster?.let { HunkClusterHost.detach(editor, it) }
         cluster = null
         if (!editor.isDisposed) {
@@ -495,6 +555,7 @@ internal class EditorDecorations(
         deletedMarks.clear()
         controlMarks.clear()
         slots.clear()
+        clearOverflow()
         cluster?.follow(null)
     }
 
@@ -689,6 +750,9 @@ internal class EditorDecorations(
             deletedMarks.removeAll { it.hunkId == hunkId }
         }
         if (role == EditorReviewKeys.CONTROLS) {
+            if (overflowRenderer?.hunkId == hunkId) {
+                clearOverflow()
+            }
             controlMarks.removeAll { it.hunkId == hunkId }
         }
     }

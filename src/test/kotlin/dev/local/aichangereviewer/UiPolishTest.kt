@@ -78,10 +78,11 @@ class UiPolishTest : BasePlatformTestCase() {
         assertTrue(lines.last().contains("more"))
     }
 
-    fun testClusterMovesToTheVisibleEdgeWhenItDoesNotFit() {
-        assertEquals(40, ClusterPlacement.origin(40, 120, 0, 400, 8))
-        assertEquals(400 - 8 - 120, ClusterPlacement.origin(360, 120, 0, 400, 8))
-        assertEquals(8, ClusterPlacement.origin(0, 500, 0, 100, 8))
+    fun testClusterStaysAfterTheTextAndRefusesToCoverIt() {
+        assertTrue(ClusterPlacement.fits(40, 120, 400, 8))
+        assertFalse(ClusterPlacement.fits(360, 120, 400, 8))
+        assertFalse(ClusterPlacement.fits(0, 500, 100, 8))
+        assertTrue(ClusterPlacement.fits(0, 500, 0, 8))
     }
 
     fun testFileRowParserKeepsKindAndBadge() {

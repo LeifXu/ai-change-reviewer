@@ -220,12 +220,18 @@ internal class ReviewControlsRenderer(
     private fun acceptLabel(): String = "Accept"
 
     /**
-     * True when an overlay is painting this cluster inside the visible editor.
+     * True when an overlay is painting this cluster on the overflow row.
      * The inlay then draws nothing, so the two copies do not stack.
      */
     var paintedByOverlay: Boolean = false
 
-    /** Horizontal nudge applied when the pills would leave the visible editor. */
+    /**
+     * True when the cluster fits after the code. When false the pills move to
+     * the block row under the hunk and this inlay stays a single pixel wide.
+     */
+    var inline: Boolean = true
+
+    /** Kept at 0. Pills are never shifted back over the glyphs. */
     var paintShift: Int = 0
 
     fun controlAt(editor: Editor, relativeX: Int): HunkControl? {
@@ -251,7 +257,7 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        if (!expanded) {
+        if (!expanded || !inline) {
             return InlayPaint.SCROLL_NEUTRAL
         }
         val boxes = layout(inlay.editor)
@@ -277,37 +283,18 @@ internal class ReviewControlsRenderer(
             val metrics = canvas.fontMetrics
             val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
-            if (!expanded || reveal < 0.04f || paintedByOverlay) {
+            paintShift = 0
+            if (!expanded || !inline || reveal < 0.04f || paintedByOverlay) {
                 return
             }
             val boxes = layout(editor)
-            val last = boxes.last()
-            val clusterWidth = last.x + last.width
-            val visible = editor.scrollingModel.visibleArea
-            val shift = if (visible.width > 0) {
-                val origin = ClusterPlacement.origin(
-                    naturalX = targetRegion.x,
-                    clusterWidth = clusterWidth,
-                    visibleLeft = visible.x,
-                    visibleRight = visible.x + visible.width,
-                    pad = JBUI.scale(8),
-                )
-                origin - targetRegion.x
-            } else {
-                0
-            }
-            paintShift = shift
-            if (shift != 0) {
-                canvas.clip = null
-                canvas.clipRect(visible.x, targetRegion.y, visible.width, targetRegion.height)
-            }
             val now = System.currentTimeMillis()
             val arc = pillHeight
             for ((control, label) in LABELS) {
                 val box = boxes.first { it.control == control }
                 val hoverAmount = hover.amount(control, now)
                 val pressed = hover.isPressed(control)
-                val x = targetRegion.x + box.x + shift
+                val x = targetRegion.x + box.x
                 canvas.color = ReviewColors.pillFill(control, hoverAmount, pressed)
                 canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
                 if (control != HunkControl.DIFF || hoverAmount > 0.04f) {
@@ -390,20 +377,35 @@ internal class GutterMark(
 }
 
 /**
- * Where a line-end cluster sits.
+ * Whether the Accept / Reject cluster can sit after the code.
  *
- * [naturalX] is just after the code. When that plus the cluster width runs past
- * the visible editor, the cluster moves to the visible right edge instead of
- * being cut off.
+ * [naturalX] is just after the glyphs. The cluster stays there only when the
+ * whole cluster fits before [visibleRight]. It is never moved left onto the
+ * text; the caller puts an overflow cluster on the block row under the hunk.
  */
 internal object ClusterPlacement {
-    fun origin(naturalX: Int, clusterWidth: Int, visibleLeft: Int, visibleRight: Int, pad: Int): Int {
-        val room = visibleRight - pad
-        if (naturalX + clusterWidth <= room) {
-            return naturalX
+    fun fits(naturalX: Int, clusterWidth: Int, visibleRight: Int, pad: Int): Boolean {
+        if (visibleRight <= 0) {
+            return true
         }
-        return (room - clusterWidth).coerceAtLeast(visibleLeft + pad)
+        return naturalX + clusterWidth <= visibleRight - pad
     }
+}
+
+/**
+ * Empty block row under a hunk whose line-end cluster does not fit.
+ *
+ * The row contains no code, so the overlay can paint Accept / Reject here
+ * without covering glyphs. Width stays neutral so the editor does not scroll.
+ */
+internal class OverflowControlsRow : EditorCustomElementRenderer {
+    override fun calcWidthInPixels(inlay: Inlay<*>): Int = InlayPaint.SCROLL_NEUTRAL
+
+    override fun calcHeightInPixels(inlay: Inlay<*>): Int {
+        return inlay.editor.lineHeight.coerceAtLeast(JBUI.scale(22))
+    }
+
+    override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) = Unit
 }
 
 internal object InlayPaint {

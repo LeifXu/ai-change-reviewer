@@ -18,12 +18,11 @@ import javax.swing.JLayeredPane
 import javax.swing.SwingUtilities
 
 /**
- * Paints the Accept / Reject cluster for the focused hunk.
+ * Paints the Accept / Reject cluster when it does not fit after the code.
  *
- * An after-line-end inlay is placed after the code. On a narrow editor that
- * runs past the visible edge and the platform clips it. This overlay keeps
- * both pills inside the visible area, just after the code when they fit and
- * against the right edge when they do not.
+ * The after-line-end inlay draws the pills when they fit in the margin past
+ * the glyphs. When they would have to slide left onto the text, this overlay
+ * draws them on the empty block row under the hunk instead.
  */
 internal class HunkClusterOverlay(
     private val editor: Editor,
@@ -31,6 +30,8 @@ internal class HunkClusterOverlay(
 ) : JComponent() {
     private var mark: ControlMark? = null
     private val cluster = Rectangle()
+    private var placing = false
+    private var retryPosted = false
 
     init {
         isOpaque = false
@@ -69,27 +70,41 @@ internal class HunkClusterOverlay(
         mark = next
         if (next == null) {
             isVisible = false
+            decorations.showOverflow(null)
             return
         }
         place()
     }
 
     fun place() {
+        if (placing) {
+            return
+        }
+        placing = true
+        try {
+            placeNow()
+        } finally {
+            placing = false
+        }
+    }
+
+    private fun placeNow() {
         val active = mark
         if (active == null || editor.isDisposed || width <= 0) {
             isVisible = false
             return
         }
         val placed = boundsFor(active) ?: run {
-            active.renderer.paintedByOverlay = false
+            if (active.renderer.inline) {
+                active.renderer.paintedByOverlay = false
+            }
             isVisible = false
             return
         }
-        val overflow = placed.clamped
-        active.renderer.paintedByOverlay = overflow
+        active.renderer.paintedByOverlay = placed.overflow
         cluster.setBounds(placed.bounds)
-        isVisible = overflow
-        if (overflow) {
+        isVisible = placed.overflow
+        if (placed.overflow) {
             repaint()
         }
     }
@@ -152,20 +167,39 @@ internal class HunkClusterOverlay(
         val visibleInOverlay = SwingUtilities.convertRectangle(content, visible, this)
         val pad = JBUI.scale(8)
         val naturalX = inOverlay.x + pad
-        val origin = ClusterPlacement.origin(
-            naturalX = naturalX,
-            clusterWidth = clusterWidth,
-            visibleLeft = visibleInOverlay.x,
-            visibleRight = visibleInOverlay.x + visibleInOverlay.width,
-            pad = pad,
-        )
+        val visibleRight = visibleInOverlay.x + visibleInOverlay.width
+        val fits = ClusterPlacement.fits(naturalX, clusterWidth, visibleRight, pad)
+        val wasInline = active.renderer.inline
+        active.renderer.inline = fits
+        if (wasInline != fits) {
+            decorations.refreshControlWidth(active.renderer)
+        }
         val pillHeight = JBUI.scale(22)
-        val y = inOverlay.y + (editor.lineHeight - pillHeight) / 2
-        val clamped = origin < naturalX - 1
-        return PlacedCluster(Rectangle(origin, y, clusterWidth, pillHeight), clamped)
+        if (fits) {
+            decorations.showOverflow(null)
+            val y = inOverlay.y + (editor.lineHeight - pillHeight) / 2
+            return PlacedCluster(Rectangle(naturalX, y, clusterWidth, pillHeight), overflow = false)
+        }
+        active.renderer.paintedByOverlay = true
+        decorations.showOverflow(active.renderer)
+        val row = decorations.overflowBounds()
+        if (row == null) {
+            if (!retryPosted) {
+                retryPosted = true
+                SwingUtilities.invokeLater {
+                    retryPosted = false
+                    place()
+                }
+            }
+            return null
+        }
+        val rowInOverlay = SwingUtilities.convertRectangle(content, row, this)
+        val origin = (visibleRight - pad - clusterWidth).coerceAtLeast(visibleInOverlay.x + pad)
+        val y = rowInOverlay.y + (rowInOverlay.height - pillHeight) / 2
+        return PlacedCluster(Rectangle(origin, y, clusterWidth, pillHeight), overflow = true)
     }
 
-    private data class PlacedCluster(val bounds: Rectangle, val clamped: Boolean)
+    private data class PlacedCluster(val bounds: Rectangle, val overflow: Boolean)
 }
 
 internal object HunkClusterHost {
