@@ -54,17 +54,17 @@ class EditorReviewHost(private val project: Project) : Disposable {
             if (editor.project != project || editor.isDisposed) {
                 return
             }
-            val inlay = event.inlay ?: editor.inlayModel.getElementAt(event.mouseEvent.point) ?: return
-            val renderer = inlay.renderer as? ReviewControlsRenderer ?: return
-            val bounds = inlay.bounds ?: return
+            val decorations = decorations(editor) ?: return
             val point = event.mouseEvent.point
-            if (!bounds.contains(point)) {
+            val located = decorations.controlUnder(point) ?: return
+            decorations.notePointer(located.renderer)
+            if (!located.renderer.expanded) {
                 return
             }
-            val control = renderer.controlAt(editor, point.x - bounds.x) ?: return
-            decorations(editor)?.press(renderer, control)
+            val control = located.renderer.controlAt(editor, located.relativeX) ?: return
+            decorations.press(located.renderer, control)
             event.consume()
-            renderer.perform(project, control)
+            located.renderer.perform(project, control)
         }
     }
 
@@ -80,11 +80,11 @@ class EditorReviewHost(private val project: Project) : Disposable {
                 return
             }
             val point = event.mouseEvent.point
-            val inlay = event.inlay ?: editor.inlayModel.getElementAt(point)
-            val renderer = inlay?.renderer as? ReviewControlsRenderer
-            val bounds = inlay?.bounds
-            val control = if (renderer != null && bounds != null && bounds.contains(point)) {
-                renderer.controlAt(editor, point.x - bounds.x)
+            val located = decorations.controlUnder(point)
+            decorations.notePointer(located?.renderer)
+            val renderer = located?.renderer
+            val control = if (renderer != null && renderer.expanded) {
+                renderer.controlAt(editor, located.relativeX)
             } else {
                 null
             }

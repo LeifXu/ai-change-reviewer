@@ -3,6 +3,8 @@ package dev.local.aichangereviewer.editor
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.Inlay
+import com.intellij.openapi.editor.event.CaretEvent
+import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.LineMarkerRenderer
@@ -39,9 +41,16 @@ internal class EditorDecorations(
     private val inlays = ArrayList<Inlay<*>>()
     private val slots = ArrayList<MotionSlot>()
     private val timer = Timer(Motion.FRAME_MS) { tick(System.currentTimeMillis()) }
+    private var pointerRenderer: ReviewControlsRenderer? = null
+    private val caretListener = object : CaretListener {
+        override fun caretPositionChanged(event: CaretEvent) {
+            updateFocus()
+        }
+    }
 
     init {
         timer.isRepeats = true
+        editor.caretModel.addCaretListener(caretListener, this)
     }
 
     val green: List<GreenMark>
@@ -80,6 +89,46 @@ internal class EditorDecorations(
         }
         if (kicked) {
             kick()
+        }
+    }
+
+    fun controlUnder(point: java.awt.Point): LocatedControl? {
+        if (disposed || editor.isDisposed) {
+            return null
+        }
+        for (inlay in inlays) {
+            if (!inlay.isValid) {
+                continue
+            }
+            val renderer = inlay.renderer as? ReviewControlsRenderer ?: continue
+            val bounds = inlay.bounds ?: continue
+            if (point.y >= bounds.y && point.y < bounds.y + bounds.height) {
+                return LocatedControl(renderer, point.x - bounds.x)
+            }
+        }
+        return null
+    }
+
+    fun notePointer(renderer: ReviewControlsRenderer?) {
+        if (pointerRenderer === renderer) {
+            return
+        }
+        pointerRenderer = renderer
+        updateFocus()
+    }
+
+    fun updateFocus() {
+        if (disposed || editor.isDisposed) {
+            return
+        }
+        val offset = editor.caretModel.offset
+        val single = controlMarks.size <= 1
+        for (mark in controlMarks) {
+            val focused = single || mark.renderer === pointerRenderer || mark.renderer.covers(editor, offset)
+            if (mark.renderer.expanded != focused) {
+                mark.renderer.expanded = focused
+                repaintControls(mark.renderer)
+            }
         }
     }
 
@@ -132,6 +181,7 @@ internal class EditorDecorations(
         if (animate) {
             kick()
         }
+        updateFocus()
     }
 
     private fun placeHunk(path: String, hunk: ReviewHunk, animate: Boolean) {
@@ -171,6 +221,7 @@ internal class EditorDecorations(
             syncGutter(hunk)
         }
         kick()
+        updateFocus()
     }
 
     private fun addGreen(hunk: ReviewHunk, animate: Boolean = false) {
@@ -262,6 +313,7 @@ internal class EditorDecorations(
     private fun addControls(path: String, hunk: ReviewHunk, animate: Boolean = false) {
         val offset = controlOffset(hunk)
         val renderer = ReviewControlsRenderer(path = path, hunkId = hunk.id)
+        rememberRange(renderer, hunk)
         if (animate) {
             renderer.reveal = 0f
         }
@@ -319,6 +371,12 @@ internal class EditorDecorations(
      * when the hunk reaches EOF (including a last line with no trailing newline).
      * A deletion has no current lines, so the anchor stays where the text was removed.
      */
+    private fun rememberRange(renderer: ReviewControlsRenderer, hunk: ReviewHunk) {
+        val length = editor.document.textLength
+        renderer.anchorStart = hunk.startOffset2.coerceIn(0, length)
+        renderer.anchorEnd = hunk.endOffset2.coerceIn(0, length)
+    }
+
     private fun controlOffset(hunk: ReviewHunk): Int {
         val document = editor.document
         val length = document.textLength
@@ -414,6 +472,7 @@ internal class EditorDecorations(
         val existing = if (isLeaving(hunk.id, EditorReviewKeys.CONTROLS)) null else controlMarks.find { it.hunkId == hunk.id }
         val offset = controlOffset(hunk)
         if (existing != null && existing.offset == offset) {
+            rememberRange(existing.renderer, hunk)
             return
         }
         if (existing != null) {
@@ -686,6 +745,11 @@ internal data class DeletedMark(
     val hunkId: String,
     val offset: Int,
     val text: String,
+)
+
+internal data class LocatedControl(
+    val renderer: ReviewControlsRenderer,
+    val relativeX: Int,
 )
 
 internal data class ControlMark(

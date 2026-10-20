@@ -80,8 +80,13 @@ internal class ReviewBannerPanel(
 
     init {
         text(caption(progress, unsaved))
+        noIcon()
         myTextLabel.name = ReviewEditorBannerProvider.PROGRESS_NAME
         myTextLabel.foreground = ReviewColors.captionText
+        val accessible = accessibleCaption(progress, unsaved)
+        myTextLabel.accessibleContext.accessibleName = accessible
+        myTextLabel.toolTipText = if (unsaved) "Not saved" else null
+        toolTipText = if (unsaved) "Not saved" else null
         installCaptionLayout()
         myLinksPanel.add(PillLink("Accept file", PillTone.PRIMARY, filePending) {
             ReviewOperations.acceptFile(project, path)
@@ -159,6 +164,17 @@ internal class ReviewBannerPanel(
             canvas.fillRoundRect(inset, inset + JBUI.scale(1), width - inset * 2, height - inset * 2, arc, arc)
             canvas.color = ReviewColors.barFill
             canvas.fillRoundRect(inset, inset, width - inset * 2, height - inset * 2 - JBUI.scale(1), arc, arc)
+            val label = myTextLabel
+            if (label != null && label.width > 0) {
+                val holderX = label.parent?.takeIf { it != this }?.x ?: 0
+                val holderY = label.parent?.takeIf { it != this }?.y ?: 0
+                val pillX = holderX + label.x - JBUI.scale(8)
+                val pillH = (label.height - JBUI.scale(2)).coerceAtLeast(JBUI.scale(18))
+                val pillY = holderY + label.y + (label.height - pillH) / 2
+                val pillW = label.width + JBUI.scale(16)
+                canvas.color = ReviewColors.chipFill
+                canvas.fillRoundRect(pillX, pillY, pillW, pillH, pillH, pillH)
+            }
             val trackHeight = JBUI.scale(3)
             val trackY = height - inset - trackHeight - JBUI.scale(3)
             val trackX = JBUI.scale(16)
@@ -256,9 +272,13 @@ internal class ReviewBannerPanel(
     }
 
     companion object {
-        fun caption(progress: String, unsaved: Boolean): String {
-            val shown = "Review $progress"
-            return if (unsaved) "$shown · not saved" else shown
+        fun caption(progress: String, unsaved: Boolean = false): String {
+            return "Review $progress"
+        }
+
+        fun accessibleCaption(progress: String, unsaved: Boolean): String {
+            val shown = caption(progress)
+            return if (unsaved) "$shown, not saved" else shown
         }
     }
 }
@@ -312,9 +332,12 @@ internal class PillLink(
     }
 
     override fun getPreferredSize(): Dimension {
+        if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) {
+            val side = JBUI.scale(28)
+            return Dimension(side, side)
+        }
         val base = super.getPreferredSize()
-        val extra = if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) JBUI.scale(12) else JBUI.scale(16)
-        return Dimension(base.width + extra, maxOf(base.height + JBUI.scale(8), JBUI.scale(28)))
+        return Dimension(base.width + JBUI.scale(16), maxOf(base.height + JBUI.scale(8), JBUI.scale(28)))
     }
 
     override fun removeNotify() {
@@ -356,13 +379,33 @@ internal class PillLink(
                 PillTone.NEUTRAL -> Motion.mix(ReviewColors.rejectText, ReviewColors.rejectTextHover, hover)
                 PillTone.SEGMENT_FIRST, PillTone.SEGMENT_LAST -> ReviewColors.ghostText
             }
-            val metrics = canvas.fontMetrics
-            val label = text.orEmpty()
-            val textX = (width - metrics.stringWidth(label)) / 2
-            val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-            canvas.drawString(label, textX, textY)
+            if (tone == PillTone.SEGMENT_FIRST || tone == PillTone.SEGMENT_LAST) {
+                paintChevron(canvas, y, pillHeight, tone == PillTone.SEGMENT_FIRST)
+            } else {
+                val metrics = canvas.fontMetrics
+                val label = text.orEmpty()
+                val textX = (width - metrics.stringWidth(label)) / 2
+                val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
+                canvas.drawString(label, textX, textY)
+            }
         } finally {
             canvas.dispose()
+        }
+    }
+
+    private fun paintChevron(canvas: Graphics2D, y: Int, pillHeight: Int, pointsLeft: Boolean) {
+        val midY = y + pillHeight / 2
+        val midX = width / 2
+        val reach = JBUI.scale(4)
+        val rise = JBUI.scale(4)
+        val weight = maxOf(1.25f, JBUI.scale(1).toFloat())
+        canvas.stroke = java.awt.BasicStroke(weight, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+        if (pointsLeft) {
+            canvas.drawLine(midX + reach / 2, midY - rise, midX - reach / 2, midY)
+            canvas.drawLine(midX - reach / 2, midY, midX + reach / 2, midY + rise)
+        } else {
+            canvas.drawLine(midX - reach / 2, midY - rise, midX + reach / 2, midY)
+            canvas.drawLine(midX + reach / 2, midY, midX - reach / 2, midY + rise)
         }
     }
 

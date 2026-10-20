@@ -452,7 +452,8 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(label)
         assertEquals(ReviewBannerPanel.caption("1/1", unsaved = true), label!!.text)
         assertTrue(label.text.startsWith("Review 1/1"))
-        assertTrue(label.text.contains("not saved"))
+        assertFalse(label.text.contains("not saved"))
+        assertTrue(label.accessibleContext.accessibleName.contains("not saved"))
 
         val width = maxOf(banner.preferredSize.width, label.preferredSize.width + 48)
         val height = maxOf(banner.preferredSize.height, label.preferredSize.height + banner.insets.top + banner.insets.bottom)
@@ -486,7 +487,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         dispatch()
         val before = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
         assertNotNull(before)
-        assertFalse(findProgress(before!!)!!.text.contains("not saved"))
+        assertFalse(findProgress(before!!)!!.accessibleContext.accessibleName.contains("not saved"))
 
         assertTrue(service().rejectHunk(file.path, alpha.id) is dev.local.aichangereviewer.session.ReviewResult.Applied)
         dispatch()
@@ -497,7 +498,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(FileDocumentManager.getInstance().isDocumentUnsaved(document))
         val after = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
         assertNotNull(after)
-        assertTrue(findProgress(after!!)!!.text.contains("not saved"))
+        assertTrue(findProgress(after!!)!!.accessibleContext.accessibleName.contains("not saved"))
     }
 
     fun testControlHitTestingRejectsOnlyThatHunk() {
@@ -514,6 +515,9 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(HunkControl.REJECT, renderer.controlAt(editor, boxes[1].x + 1))
         assertEquals(HunkControl.DIFF, renderer.controlAt(editor, boxes[2].x + 1))
         assertNull(renderer.controlAt(editor, -1))
+        val widths = editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength).map { it.widthInPixels }
+        assertTrue(widths.isNotEmpty())
+        assertTrue(widths.all { it <= 2 })
 
         val textBeforeHit = document(file).text
         renderer.perform(project, HunkControl.REJECT)
@@ -539,16 +543,18 @@ class EditorReviewTest : BasePlatformTestCase() {
         dispatch()
 
         val actions = panel.reviewActions
-        val buttonHeight = (actions.getComponent(0) as javax.swing.JComponent).preferredSize.height
-        assertTrue(actions.preferredSize.height >= buttonHeight * 2)
-        actions.setSize(200, actions.preferredSize.height)
+        actions.setSize(200, 1000)
+        val needed = actions.preferredSize.height
+        assertTrue(needed < 160)
+        assertTrue(actions.componentCount in 1..4)
+        actions.setSize(200, needed.coerceAtLeast(1))
         actions.doLayout()
         for (index in 0 until actions.componentCount) {
             val child = actions.getComponent(index)
+            assertTrue(child.x >= 0 && child.y >= 0)
             assertTrue(child.y + child.height <= actions.height + 1)
             assertTrue(child.x + child.width <= actions.width + 1)
         }
-        assertTrue(actions.components.any { it.y > 0 })
 
         panel.openListedChange(0)
         dispatch()

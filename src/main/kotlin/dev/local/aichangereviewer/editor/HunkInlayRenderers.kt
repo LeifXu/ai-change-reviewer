@@ -43,9 +43,10 @@ internal class DeletedLinesRenderer(
     var opacity: Float = 1f
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        val metrics = metrics(inlay.editor)
-        val widest = lines.maxOfOrNull { metrics.stringWidth(it) } ?: 0
-        return widest + 28
+        // Block-inlay width is added to the editor's preferred width. A wide
+        // deleted line was opening a horizontal scrollbar and clipping real
+        // lines. Paint uses the visible editor width instead.
+        return InlayPaint.SCROLL_NEUTRAL
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
@@ -73,8 +74,9 @@ internal class DeletedLinesRenderer(
             if (shown < 0.999f) {
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
             }
+            val span = InlayPaint.span(editor, targetRegion)
             canvas.color = ReviewColors.deletedBackground(editor)
-            canvas.fillRect(targetRegion.x, targetRegion.y, targetRegion.width, targetRegion.height)
+            canvas.fillRect(targetRegion.x, targetRegion.y, span, targetRegion.height)
             canvas.color = ReviewColors.deletedGutter(editor)
             canvas.fillRect(targetRegion.x, targetRegion.y, 4, targetRegion.height)
             canvas.font = editor.colorsScheme.getFont(EditorFontType.PLAIN)
@@ -83,12 +85,13 @@ internal class DeletedLinesRenderer(
             canvas.color = ReviewColors.deletedForeground(editor)
             val metrics = canvas.fontMetrics
             val lineHeight = editor.lineHeight.coerceAtLeast(16)
+            val textWidth = (span - 20).coerceAtLeast(8)
             var baseline = targetRegion.y + metrics.ascent + ((lineHeight - metrics.height) / 2).coerceAtLeast(0)
             for (line in lines) {
                 if (baseline > targetRegion.y + targetRegion.height) {
                     break
                 }
-                canvas.drawString(line, targetRegion.x + 12, baseline)
+                canvas.drawString(InlayPaint.fit(metrics, line, textWidth), targetRegion.x + 12, baseline)
                 baseline += lineHeight
             }
         } finally {
@@ -136,9 +139,33 @@ internal class ReviewControlsRenderer(
     /** Fades the cluster in and out with the hunk. */
     var reveal: Float = 1f
 
+    /**
+     * Full pills for the hunk under the caret or pointer. Other hunks paint a
+     * one-line summary. Hit testing via [controlAt] stays available either way
+     * so keymap tests do not depend on focus.
+     */
+    var expanded: Boolean = true
+
+    /** Current-document offsets this hunk covers. A deletion has start == end. */
+    var anchorStart: Int = 0
+    var anchorEnd: Int = 0
+
+    fun covers(editor: Editor, offset: Int): Boolean {
+        val length = editor.document.textLength
+        val safe = offset.coerceIn(0, length)
+        if (anchorEnd > anchorStart) {
+            return safe in anchorStart until anchorEnd
+        }
+        if (length == 0) {
+            return true
+        }
+        val document = editor.document
+        return document.getLineNumber(safe) == document.getLineNumber(anchorStart.coerceIn(0, length))
+    }
+
     fun layout(editor: Editor): List<ControlBox> {
         val metrics = metrics(editor)
-        var x = JBUI.scale(2)
+        var x = JBUI.scale(8)
         val boxes = ArrayList<ControlBox>(LABELS.size)
         val pad = JBUI.scale(12)
         for ((control, label) in LABELS) {
@@ -169,13 +196,11 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        val boxes = layout(inlay.editor)
-        val last = boxes.last()
-        return last.x + last.width + JBUI.scale(8)
+        return InlayPaint.SCROLL_NEUTRAL
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
-        return maxOf(inlay.editor.lineHeight, JBUI.scale(26))
+        return maxOf(inlay.editor.lineHeight + JBUI.scale(8), JBUI.scale(32))
     }
 
     override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
@@ -190,10 +215,14 @@ internal class ReviewControlsRenderer(
             }
             canvas.font = buttonFont(editor)
             val metrics = canvas.fontMetrics
+            val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
+            val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
+            if (!expanded) {
+                paintSummary(canvas, metrics, targetRegion.x + JBUI.scale(8), y, pillHeight)
+                return
+            }
             val boxes = layout(editor)
             val now = System.currentTimeMillis()
-            val pillHeight = (targetRegion.height - JBUI.scale(8)).coerceIn(metrics.height + JBUI.scale(4), JBUI.scale(24))
-            val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
             val arc = pillHeight
             for ((control, label) in LABELS) {
                 val box = boxes.first { it.control == control }
@@ -220,6 +249,20 @@ internal class ReviewControlsRenderer(
         return editor.contentComponent.getFontMetrics(buttonFont(editor))
     }
 
+    private fun paintSummary(canvas: Graphics2D, metrics: FontMetrics, x: Int, y: Int, pillHeight: Int) {
+        val label = "Review"
+        val width = metrics.stringWidth(label) + JBUI.scale(22)
+        val arc = pillHeight
+        canvas.color = ReviewColors.segmentFill
+        canvas.fillRoundRect(x, y, width, pillHeight, arc, arc)
+        val dot = JBUI.scale(6)
+        canvas.color = ReviewColors.captureDot
+        canvas.fillOval(x + JBUI.scale(8), y + (pillHeight - dot) / 2, dot, dot)
+        canvas.color = ReviewColors.mutedText
+        val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
+        canvas.drawString(label, x + JBUI.scale(18), textY)
+    }
+
     companion object {
         private const val GAP: Int = 6
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
@@ -241,5 +284,32 @@ internal class ReviewControlsRenderer(
                 HunkControl.DIFF -> ReviewActionIds.SHOW_DIFF_AT_CARET
             }
         }
+    }
+}
+
+/**
+ * Block inlays report a neutral width so they do not widen the editor.
+ * Painting still covers the visible content component.
+ */
+internal object InlayPaint {
+    const val SCROLL_NEUTRAL: Int = 1
+
+    fun span(editor: Editor, target: Rectangle): Int {
+        val component = editor.contentComponent.width - target.x
+        val visible = editor.scrollingModel.visibleArea
+        val visibleSpan = if (visible.width > 0) visible.x + visible.width - target.x else 0
+        return maxOf(component, visibleSpan, target.width, 1)
+    }
+
+    fun fit(metrics: FontMetrics, text: String, maxWidth: Int): String {
+        if (maxWidth <= 0 || metrics.stringWidth(text) <= maxWidth) {
+            return text
+        }
+        val ellipsis = "…"
+        var end = text.length
+        while (end > 0 && metrics.stringWidth(text.substring(0, end) + ellipsis) > maxWidth) {
+            end -= 1
+        }
+        return text.substring(0, end) + ellipsis
     }
 }

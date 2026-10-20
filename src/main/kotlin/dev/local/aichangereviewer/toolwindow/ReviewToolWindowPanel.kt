@@ -1,13 +1,13 @@
 package dev.local.aichangereviewer.toolwindow
 
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.actionSystem.ActionGroup
-import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.IconLoader
+import com.intellij.ui.JBSplitter
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
@@ -15,17 +15,18 @@ import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
-import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.editor.EditorReviewHost
 import dev.local.aichangereviewer.editor.Motion
 import dev.local.aichangereviewer.editor.MotionGate
 import dev.local.aichangereviewer.editor.ReviewColors
-import dev.local.aichangereviewer.external.AgentTurnLog
 import dev.local.aichangereviewer.editor.ReviewDiff
+import dev.local.aichangereviewer.external.AgentTurnLog
+import dev.local.aichangereviewer.external.ReviewBalloons
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.CaptureStateListener
 import dev.local.aichangereviewer.session.FileChange
 import dev.local.aichangereviewer.session.HunkKind
+import dev.local.aichangereviewer.session.HunkStatus
 import dev.local.aichangereviewer.session.ReviewHunk
 import dev.local.aichangereviewer.session.ReviewSessionService
 import dev.local.aichangereviewer.session.SessionFiles
@@ -33,26 +34,27 @@ import dev.local.aichangereviewer.session.SessionListener
 import dev.local.aichangereviewer.session.SessionSnapshot
 import dev.local.aichangereviewer.session.label
 import java.awt.BorderLayout
-import java.awt.Cursor
 import java.awt.FlowLayout
-import java.awt.GridLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.MouseMotionAdapter
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
-import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JMenuItem
+import javax.swing.JPopupMenu
 import javax.swing.ListSelectionModel
+import javax.swing.SwingConstants
 import javax.swing.Timer
+import kotlin.math.abs
 
 /**
  * Native tool-window body: capture state, changed files, and the hunks of the selected file.
  *
- * Accept and reject run on the session model. Opening a hunk uses [OpenFileDescriptor].
- * Editor markers live in [EditorReviewHost]. The action buttons are two fixed rows at the
- * bottom of this panel. A wrapping row used to paint over the IDE status bar when the
- * tool window was narrow.
+ * Per-hunk and per-file actions sit on the hovered row. The footer keeps one primary
+ * Accept all, a secondary Reject all, and an overflow menu. Session ids stay on the
+ * header tooltip. Opening a hunk uses [OpenFileDescriptor].
  */
 class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWindowPanel>(BorderLayout()), Disposable {
 
@@ -62,8 +64,11 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val changeCountLabel = JBLabel()
     private val progressLabel = JBLabel()
     private val turnsLabel = JBLabel()
+    private val visualProgress = JBLabel()
     private val captureDot = CaptureDot()
-    private val progressBar = ThinProgress()
+    private val progressRing = ProgressRing()
+    private val statusChip = StatusChip()
+    private val captureButton = PillButton("Start", emphasized = true)
     private var barValue = 0
     private var barTarget = 0
     private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
@@ -72,22 +77,22 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val hunkModel = DefaultListModel<String>()
     private val hunkList = JBList(hunkModel)
     private val hunkIds = ArrayList<String>()
-    private val acceptButton = JButton("Accept")
-    private val rejectButton = JButton("Reject")
-    private val acceptFileButton = JButton("Accept all")
-    private val rejectFileButton = JButton("Reject all")
-    private val acceptSessionButton = JButton("Accept session")
-    private val rejectSessionButton = JButton("Reject session")
-    private val openButton = JButton("Open")
-    private val diffButton = JButton("Show diff")
-    private val reviewActionPanel = JBPanel<JBPanel<*>>(
-        GridLayout(2, 4, JBUI.scale(4), JBUI.scale(4)),
-    )
+    private val acceptSessionButton = PillButton("Accept all", emphasized = true)
+    private val rejectSessionButton = PillButton("Reject all", emphasized = false)
+    private val moreButton = PillButton("···", emphasized = false)
+    private val reviewActionPanel = JBPanel<JBPanel<*>>(WrapLayout())
+    private val fade = HashMap<String, Float>()
+    private val fadeTarget = HashMap<String, Float>()
     private var snapshot = emptySnapshot()
     private var selectedPath: String? = null
     private var selectedHunkId: String? = null
     private var rendering = false
     private var disposed = false
+    private var showingEmpty = true
+    private val center = JBPanel<JBPanel<*>>(BorderLayout())
+    private val filesSection = JBPanel<JBPanel<*>>(BorderLayout())
+    private val hunksSection = JBPanel<JBPanel<*>>(BorderLayout())
+    private val splitter = JBSplitter(true, 0.46f)
 
     internal val projectNameText: String
         get() = projectNameLabel.text
@@ -117,69 +122,83 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         get() = reviewActionPanel
 
     init {
-        border = JBUI.Borders.empty(8, 10, 8, 10)
-        preferredSize = JBUI.size(520, 480)
+        border = JBUI.Borders.empty(8, 8, 6, 8)
+        background = UIUtil.getPanelBackground()
+        isOpaque = true
+        preferredSize = JBUI.size(420, 520)
 
         changeList.visibleRowCount = 6
         changeList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        changeList.cellRenderer = FileChangeRenderer()
-        changeList.fixedCellHeight = JBUI.scale(36)
+        changeList.cellRenderer = FileChangeRenderer(project)
+        changeList.fixedCellHeight = JBUI.scale(52)
+        changeList.background = UIUtil.getListBackground()
         hunkList.emptyText.text = "No hunks in this file"
         hunkList.visibleRowCount = 8
         hunkList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         hunkList.cellRenderer = HunkRenderer()
-        hunkList.fixedCellHeight = JBUI.scale(32)
+        hunkList.fixedCellHeight = JBUI.scale(52)
+        hunkList.background = UIUtil.getListBackground()
         chromeTimer.isRepeats = true
-        styleButtons()
 
-        val statusRow = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+        captureStateLabel.font = UIUtil.getLabelFont().deriveFont(java.awt.Font.PLAIN)
+        statusChip.add(captureDot)
+        statusChip.add(captureStateLabel)
+        captureButton.addActionListener { toggleCapture() }
+        val topRow = JBPanel<JBPanel<*>>(BorderLayout()).apply {
             isOpaque = false
-            add(captureDot)
-            add(captureStateLabel)
+            add(statusChip, BorderLayout.WEST)
+            add(captureButton, BorderLayout.EAST)
         }
-        val metrics = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(12), 0)).apply {
+        visualProgress.foreground = ReviewColors.captionText
+        visualProgress.font = UIUtil.getLabelFont().deriveFont(java.awt.Font.PLAIN)
+        val progressRow = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
             isOpaque = false
             alignmentX = LEFT_ALIGNMENT
-            add(changeCountLabel)
-            add(progressLabel)
+            add(progressRing)
+            add(visualProgress)
         }
-        val details = JBPanel<JBPanel<*>>().apply {
+        turnsLabel.foreground = ReviewColors.mutedText
+        turnsLabel.font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
+        turnsLabel.alignmentX = LEFT_ALIGNMENT
+        val headerBody = JBPanel<JBPanel<*>>().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            alignmentX = LEFT_ALIGNMENT
             isOpaque = false
-            add(sectionLabel("Session"))
-            add(statusRow)
-            add(projectNameLabel)
-            add(sessionLabel)
-            add(Box.createVerticalStrut(JBUI.scale(6)))
-            add(sectionLabel("Progress"))
-            add(metrics)
-            add(Box.createVerticalStrut(JBUI.scale(4)))
-            add(progressBar)
-            add(Box.createVerticalStrut(JBUI.scale(4)))
+            add(topRow)
+            add(Box.createVerticalStrut(JBUI.scale(8)))
+            add(progressRow)
+            add(Box.createVerticalStrut(JBUI.scale(2)))
             add(turnsLabel)
         }
-        listOf(projectNameLabel, sessionLabel, changeCountLabel, progressLabel, turnsLabel).forEach {
-            it.alignmentX = LEFT_ALIGNMENT
-        }
-        sessionLabel.foreground = ReviewColors.mutedText
-        projectNameLabel.foreground = ReviewColors.mutedText
-        turnsLabel.foreground = ReviewColors.mutedText
-        reviewActionPanel.add(acceptButton)
-        reviewActionPanel.add(rejectButton)
-        reviewActionPanel.add(acceptFileButton)
-        reviewActionPanel.add(rejectFileButton)
+        topRow.alignmentX = LEFT_ALIGNMENT
+        topRow.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(40))
+        progressRow.alignmentX = LEFT_ALIGNMENT
+        progressRow.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(28))
+        val header = HeaderCard()
+        header.add(headerBody, BorderLayout.CENTER)
+
+        filesSection.isOpaque = false
+        filesSection.add(sectionTitle("Files"), BorderLayout.NORTH)
+        filesSection.add(scroll(changeList), BorderLayout.CENTER)
+        hunksSection.isOpaque = false
+        hunksSection.add(sectionTitle("Hunks"), BorderLayout.NORTH)
+        hunksSection.add(scroll(hunkList), BorderLayout.CENTER)
+        splitter.dividerWidth = JBUI.scale(8)
+        splitter.firstComponent = filesSection
+        splitter.secondComponent = hunksSection
+        center.isOpaque = false
+
+        reviewActionPanel.isOpaque = false
+        reviewActionPanel.border = JBUI.Borders.empty(8, 4, 2, 4)
         reviewActionPanel.add(acceptSessionButton)
         reviewActionPanel.add(rejectSessionButton)
-        reviewActionPanel.add(openButton)
-        reviewActionPanel.add(diffButton)
-        val body = JBPanel<JBPanel<*>>(BorderLayout()).apply {
-            add(details, BorderLayout.NORTH)
-            add(JBScrollPane(changeList), BorderLayout.CENTER)
-            add(JBScrollPane(hunkList), BorderLayout.SOUTH)
-        }
-        add(createToolbar(), BorderLayout.NORTH)
-        add(body, BorderLayout.CENTER)
+        reviewActionPanel.add(moreButton)
+        moreButton.toolTipText = "More actions"
+        acceptSessionButton.addActionListener { service().acceptSession() }
+        rejectSessionButton.addActionListener { service().rejectSession() }
+        moreButton.addActionListener { showOverflow() }
+
+        add(header, BorderLayout.NORTH)
+        add(center, BorderLayout.CENTER)
         add(reviewActionPanel, BorderLayout.SOUTH)
         project.service<EditorReviewHost>()
 
@@ -198,27 +217,9 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             }
             val index = hunkList.selectedIndex
             selectedHunkId = hunkIds.getOrNull(index)
-            updateButtons()
         }
-        acceptButton.addActionListener { selectedHunk { path, id -> service().acceptHunk(path, id) } }
-        rejectButton.addActionListener { selectedHunk { path, id -> service().rejectHunk(path, id) } }
-        acceptFileButton.addActionListener { selectedFile { path -> service().acceptFile(path) } }
-        rejectFileButton.addActionListener { selectedFile { path -> service().rejectFile(path) } }
-        acceptSessionButton.addActionListener { service().acceptSession() }
-        rejectSessionButton.addActionListener { service().rejectSession() }
-        openButton.addActionListener { openSelectedHunk() }
-        diffButton.addActionListener { showSelectedDiff() }
-        changeList.addMouseListener(object : MouseAdapter() {
-            override fun mouseClicked(event: MouseEvent) {
-                if (event.clickCount != 2 || event.button != MouseEvent.BUTTON1) {
-                    return
-                }
-                val index = changeList.locationToIndex(event.point)
-                if (index >= 0) {
-                    openListedChange(index)
-                }
-            }
-        })
+        installHover(changeList, file = true)
+        installHover(hunkList, file = false)
 
         val bus = project.messageBus.connect(this)
         bus.subscribe(
@@ -238,41 +239,22 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         log.debug("Disposed AI Change Reviewer tool window for '${project.name}'")
     }
 
-    private fun createToolbar(): java.awt.Component {
-        val group = ActionManager.getInstance().getAction(ReviewActionIds.TOOLBAR) as ActionGroup
-        val toolbar = ActionManager.getInstance().createActionToolbar(
-            ReviewActionIds.TOOLBAR_PLACE,
-            group,
-            true,
-        )
-        toolbar.targetComponent = this
-        return toolbar.component
-    }
-
     private fun service(): ReviewSessionService = project.service()
 
     private fun currentSnapshot(): SessionSnapshot = service().snapshot()
 
-    private fun selectedHunk(action: (String, String) -> Unit) {
-        val path = selectedPath ?: return
-        val hunkId = selectedHunkId ?: return
-        action(path, hunkId)
-    }
-
-    private fun selectedFile(action: (String) -> Unit) {
-        val path = selectedPath ?: return
-        action(path)
+    private fun toggleCapture() {
+        if (snapshot.state == CaptureState.CAPTURING) {
+            service().stopCapture()
+        } else {
+            service().startCapture()
+        }
     }
 
     private fun openSelectedHunk() {
         val change = selectedChange() ?: return
         val hunk = selectedHunk() ?: return
-        val file = SessionFiles.find(change.path) ?: return
-        val line = when (hunk.kind) {
-            HunkKind.DELETED -> hunk.startLine1
-            else -> hunk.startLine2
-        }
-        OpenFileDescriptor(project, file, line.coerceAtLeast(0), 0).navigate(true)
+        openHunk(change, hunk)
     }
 
     private fun showSelectedDiff() {
@@ -285,8 +267,16 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         val hunk = change.hunks.minWithOrNull(
             compareBy<ReviewHunk>({ it.startOffset2 }, { it.startOffset1 }, { it.id }),
         ) ?: return
+        openHunk(change, hunk)
+    }
+
+    private fun openHunk(change: FileChange, hunk: ReviewHunk) {
         val file = SessionFiles.find(change.path) ?: return
-        OpenFileDescriptor(project, file, hunk.startLine2.coerceAtLeast(0), 0).navigate(true)
+        val line = when (hunk.kind) {
+            HunkKind.DELETED -> hunk.startLine1
+            else -> hunk.startLine2
+        }
+        OpenFileDescriptor(project, file, line.coerceAtLeast(0), 0).navigate(true)
     }
 
     private fun selectedChange(): FileChange? {
@@ -321,24 +311,29 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             sessionLabel.text = "Session: ${snapshot.sessionId ?: "(none)"}"
             changeCountLabel.text = "Changes: ${snapshot.changes.size}"
             progressLabel.text = snapshot.progress.label()
-            turnsLabel.text = turnsLine(snapshot.sessionId)
+            val turn = turnsLine(snapshot.sessionId)
+            turnsLabel.text = turn
+            turnsLabel.isVisible = turn.isNotEmpty()
+            statusChip.toolTipText = sessionLabel.text
+            val reviewed = snapshot.progress.reviewed
+            val total = snapshot.progress.total
+            visualProgress.text = if (total == 0) "0 reviewed" else "$reviewed of $total reviewed"
+            styleCapture(snapshot.state)
             captureDot.active = snapshot.state == CaptureState.CAPTURING
-            val fraction = if (snapshot.progress.total == 0) {
-                0f
-            } else {
-                snapshot.progress.reviewed.toFloat() / snapshot.progress.total.toFloat()
-            }
+            val fraction = if (total == 0) 0f else reviewed.toFloat() / total.toFloat()
             barTarget = (fraction.coerceIn(0f, 1f) * 1000f).toInt()
             if (!MotionGate.active(project)) {
                 barValue = barTarget
-                progressBar.fraction = barValue / 1000f
-                progressBar.repaint()
+                progressRing.fraction = barValue / 1000f
+                progressRing.repaint()
                 captureDot.phase = 1f
                 chromeTimer.stop()
             } else {
                 kickChrome()
             }
-            renderEmpty(snapshot.state, snapshot.changes.isEmpty())
+            val empty = snapshot.changes.isEmpty()
+            renderEmpty(snapshot.state, empty)
+            showBody(empty)
             listModel.clear()
             for (change in snapshot.changes) {
                 listModel.addElement(fileRow(change))
@@ -357,6 +352,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 changeList.clearSelection()
             }
             renderHunks()
+            updateFooter()
         } finally {
             rendering = false
         }
@@ -368,14 +364,21 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         hunkIds.clear()
         if (change == null) {
             selectedHunkId = null
-            updateButtons()
+            publishAlphas(emptyList())
             return
         }
         val hunks = change.hunks.sortedWith(compareBy({ it.startOffset2 }, { it.startOffset1 }, { it.id }))
+        val alphas = ArrayList<Float>(hunks.size)
+        val seen = HashSet<String>()
         for (hunk in hunks) {
             hunkIds.add(hunk.id)
             hunkModel.addElement("${hunk.lineLabel()}  ${hunk.kind}  ${hunk.status}  ${hunk.preview()}")
+            seen.add(hunk.id)
+            alphas.add(fadeFor(hunk))
         }
+        fade.keys.retainAll(seen)
+        fadeTarget.keys.retainAll(seen)
+        publishAlphas(alphas)
         val index = hunks.indexOfFirst { it.id == selectedHunkId }
         rendering = true
         try {
@@ -391,33 +394,41 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         } finally {
             rendering = false
         }
-        updateButtons()
     }
 
-    private fun updateButtons() {
-        val change = selectedChange()
-        val hasHunk = change != null && selectedHunkId != null && change.hunks.any { it.id == selectedHunkId }
-        val filePending = change?.hunks?.isNotEmpty() == true
+    private fun updateFooter() {
         val sessionPending = snapshot.changes.any { it.hunks.isNotEmpty() }
-        acceptButton.isEnabled = hasHunk
-        rejectButton.isEnabled = hasHunk
-        openButton.isEnabled = hasHunk && SessionFiles.find(change.path) != null
-        acceptFileButton.isEnabled = filePending
-        rejectFileButton.isEnabled = filePending
         acceptSessionButton.isEnabled = sessionPending
         rejectSessionButton.isEnabled = sessionPending
-        diffButton.isEnabled = change != null
+    }
+
+    private fun fadeFor(hunk: ReviewHunk): Float {
+        val target = if (hunk.status == HunkStatus.PENDING) 1f else 0.58f
+        val known = fade.containsKey(hunk.id)
+        if (!known || !MotionGate.active(project)) {
+            fade[hunk.id] = target
+        }
+        fadeTarget[hunk.id] = target
+        if (known && abs((fade[hunk.id] ?: target) - target) > 0.02f) {
+            kickChrome()
+        }
+        return fade[hunk.id] ?: target
+    }
+
+    private fun publishAlphas(alphas: List<Float>) {
+        hunkList.putClientProperty(ROW_ALPHA, alphas)
+        hunkList.repaint()
     }
 
     private fun turnsLine(sessionId: String?): String {
         val turns = project.service<AgentTurnLog>().turns(sessionId)
         if (turns.isEmpty()) {
-            return "Turns: 0"
+            return ""
         }
         val last = turns.last()
         val files = last.filesChanged.size
         val fileWord = if (files == 1) "file" else "files"
-        return "Turns: ${turns.size}  last ${last.source} $files $fileWord"
+        return "Last turn · ${ReviewBalloons.sourceLabel(last.source)} · $files $fileWord"
     }
 
     private fun fileRow(change: FileChange): String {
@@ -427,30 +438,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         return change.displayLabel(project.basePath) + "  $hunks, $pending pending"
     }
 
-    private fun styleButtons() {
-        styleButton(acceptButton, primary = true)
-        styleButton(rejectButton, primary = false)
-        styleButton(acceptFileButton, primary = true)
-        styleButton(rejectFileButton, primary = false)
-        styleButton(acceptSessionButton, primary = true)
-        styleButton(rejectSessionButton, primary = false)
-        styleButton(openButton, primary = false)
-        styleButton(diffButton, primary = false)
-    }
-
-    private fun styleButton(button: JButton, primary: Boolean) {
-        button.isFocusPainted = false
-        button.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        button.putClientProperty("JButton.buttonType", if (primary) "default" else "borderless")
-    }
-
-    private fun sectionLabel(title: String): JBLabel {
-        return JBLabel(title).apply {
-            foreground = ReviewColors.mutedText
-            font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
-            border = JBUI.Borders.empty(2, 0, 2, 0)
-            alignmentX = LEFT_ALIGNMENT
-        }
+    private fun styleCapture(state: CaptureState) {
+        val capturing = state == CaptureState.CAPTURING
+        captureButton.text = if (capturing) "Stop" else "Start"
+        captureButton.emphasized = !capturing
+        captureButton.icon = IconLoader.getIcon(if (capturing) "/icons/stop.svg" else "/icons/start.svg", javaClass)
+        captureButton.toolTipText = if (capturing) "Stop capture" else "Start capture"
     }
 
     private fun renderEmpty(state: CaptureState, noChanges: Boolean) {
@@ -482,6 +475,147 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         }
     }
 
+    private fun showBody(empty: Boolean) {
+        if (showingEmpty == empty && center.componentCount > 0) {
+            return
+        }
+        showingEmpty = empty
+        center.removeAll()
+        if (empty) {
+            center.add(filesSection, BorderLayout.CENTER)
+        } else {
+            splitter.firstComponent = filesSection
+            splitter.secondComponent = hunksSection
+            center.add(splitter, BorderLayout.CENTER)
+        }
+        center.revalidate()
+        center.repaint()
+    }
+
+    private fun showOverflow() {
+        val menu = JPopupMenu()
+        val diff = JMenuItem("Show diff")
+        diff.isEnabled = selectedChange() != null
+        diff.addActionListener { showSelectedDiff() }
+        menu.add(diff)
+        val open = JMenuItem("Open")
+        open.isEnabled = selectedHunk() != null && selectedChange()?.let { SessionFiles.find(it.path) != null } == true
+        open.addActionListener { openSelectedHunk() }
+        menu.add(open)
+        menu.addSeparator()
+        val id = snapshot.sessionId
+        val details = JMenuItem(if (id.isNullOrEmpty()) "No session" else "Session ${id.take(8)}")
+        details.isEnabled = false
+        details.toolTipText = sessionLabel.text
+        menu.add(details)
+        menu.show(moreButton, 0, moreButton.height)
+    }
+
+    private fun installHover(list: JBList<String>, file: Boolean) {
+        list.addMouseMotionListener(object : MouseMotionAdapter() {
+            override fun mouseMoved(event: MouseEvent) {
+                val index = list.locationToIndex(event.point)
+                val bounds = if (index >= 0) list.getCellBounds(index, index) else null
+                val next = if (bounds != null && bounds.contains(event.point)) index else -1
+                if (list.getClientProperty(HOVER_INDEX) != next) {
+                    list.putClientProperty(HOVER_INDEX, next)
+                    list.repaint()
+                }
+            }
+        })
+        list.addMouseListener(object : MouseAdapter() {
+            override fun mouseExited(event: MouseEvent) {
+                if (list.getClientProperty(HOVER_INDEX) != -1) {
+                    list.putClientProperty(HOVER_INDEX, -1)
+                    list.repaint()
+                }
+            }
+
+            override fun mouseClicked(event: MouseEvent) {
+                if (event.button != MouseEvent.BUTTON1) {
+                    return
+                }
+                val index = list.locationToIndex(event.point)
+                if (index < 0) {
+                    return
+                }
+                val bounds = list.getCellBounds(index, index) ?: return
+                if (!bounds.contains(event.point)) {
+                    return
+                }
+                val includeDiff = file
+                val actionable = if (file) fileActions(index) else hunkActions(index)
+                if (actionable) {
+                    val hit = RowChrome.hit(
+                        bounds.width,
+                        bounds.height,
+                        includeDiff,
+                        event.x - bounds.x,
+                        event.y - bounds.y,
+                    )
+                    if (hit != null) {
+                        if (file) performFile(index, hit) else performHunk(index, hit)
+                        return
+                    }
+                }
+                if (event.clickCount == 2) {
+                    if (file) {
+                        openListedChange(index)
+                    } else {
+                        selectedHunkId = hunkIds.getOrNull(index)
+                        openSelectedHunk()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun fileActions(index: Int): Boolean {
+        val row = listModel.getElementAt(index)
+        val pending = FileChangeRenderer.parse(row).badge.substringBefore('/').toIntOrNull() ?: 0
+        return pending > 0
+    }
+
+    private fun hunkActions(index: Int): Boolean {
+        val row = hunkModel.getElementAt(index)
+        return row.split("  ").getOrNull(2) == HunkStatus.PENDING.name
+    }
+
+    private fun performFile(index: Int, action: RowAction) {
+        val change = snapshot.changes.getOrNull(index) ?: return
+        when (action) {
+            RowAction.ACCEPT -> service().acceptFile(change.path)
+            RowAction.REJECT -> service().rejectFile(change.path)
+            RowAction.DIFF -> ReviewDiff.show(project, change)
+        }
+    }
+
+    private fun performHunk(index: Int, action: RowAction) {
+        val path = selectedPath ?: return
+        val hunkId = hunkIds.getOrNull(index) ?: return
+        when (action) {
+            RowAction.ACCEPT -> service().acceptHunk(path, hunkId)
+            RowAction.REJECT -> service().rejectHunk(path, hunkId)
+            RowAction.DIFF -> selectedChange()?.let { ReviewDiff.show(project, it) }
+        }
+    }
+
+    private fun sectionTitle(title: String): JBLabel {
+        return JBLabel(title).apply {
+            foreground = ReviewColors.mutedText
+            font = UIUtil.getLabelFont().deriveFont(UIUtil.getLabelFont().size2D - 1f)
+            border = JBUI.Borders.empty(6, 8, 2, 8)
+            horizontalAlignment = SwingConstants.LEFT
+        }
+    }
+
+    private fun scroll(list: JBList<String>): JBScrollPane {
+        return JBScrollPane(list).apply {
+            border = JBUI.Borders.empty()
+            viewport.background = UIUtil.getListBackground()
+        }
+    }
+
     private fun kickChrome() {
         if (!chromeTimer.isRunning) {
             chromeTimer.start()
@@ -495,17 +629,32 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         }
         val delta = barTarget - barValue
         if (delta != 0) {
-            val step = maxOf(8, kotlin.math.abs(delta) / 6)
-            barValue = if (kotlin.math.abs(delta) <= step) barTarget else barValue + step * delta.sign()
-            progressBar.fraction = barValue / 1000f
-            progressBar.repaint()
+            val step = maxOf(8, abs(delta) / 6)
+            barValue = if (abs(delta) <= step) barTarget else barValue + step * delta.sign()
+            progressRing.fraction = barValue / 1000f
+            progressRing.repaint()
+        }
+        var fading = false
+        for ((id, value) in fade) {
+            val target = fadeTarget[id] ?: value
+            if (abs(value - target) > 0.02f) {
+                fade[id] = Motion.mix(value, target, 0.35f)
+                fading = true
+            } else if (value != target) {
+                fade[id] = target
+                fading = true
+            }
+        }
+        if (fading) {
+            val alphas = hunkIds.map { id -> fade[id] ?: 1f }
+            publishAlphas(alphas)
         }
         val pulsing = snapshot.state == CaptureState.CAPTURING && MotionGate.active(project)
         if (pulsing) {
             captureDot.phase = CaptureDot.pulse(System.currentTimeMillis())
             captureDot.repaint()
         }
-        if (delta == 0 && !pulsing) {
+        if (delta == 0 && !pulsing && !fading) {
             chromeTimer.stop()
         }
     }

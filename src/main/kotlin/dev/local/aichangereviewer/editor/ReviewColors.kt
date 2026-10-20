@@ -52,6 +52,14 @@ internal object ReviewColors {
     val badgeText: Color = JBColor(Color(0x3D, 0x44, 0x4D), Color(0xD0, 0xD7, 0xDE))
     val captureDot: Color = JBColor(Color(0x2F, 0x9E, 0x5A), Color(0x6F, 0xC2, 0x8E))
     val idleDot: Color = JBColor(Color(0xB0, 0xB8, 0xC2), Color(0x6E, 0x76, 0x81))
+    val rowSelection: Color = JBColor(Color(0xE4, 0xEE, 0xFC), Color(0x2A, 0x34, 0x48))
+    val rowHover: Color = JBColor(Color(0, 0, 0, 14), Color(255, 255, 255, 16))
+    val kindAdded: Color = JBColor(Color(0x1A, 0x7F, 0x37), Color(0x3F, 0xB9, 0x50))
+    val kindDeleted: Color = JBColor(Color(0xCF, 0x22, 0x2E), Color(0xF8, 0x51, 0x49))
+    val kindModified: Color = JBColor(Color(0x9A, 0x67, 0x00), Color(0xD2, 0x99, 0x22))
+    val headerFill: Color = JBColor(Color(255, 255, 255, 210), Color(255, 255, 255, 16))
+    val headerBorder: Color = JBColor(Color(0, 0, 0, 22), Color(255, 255, 255, 28))
+    val chipFill: Color = JBColor(Color(0, 0, 0, 10), Color(255, 255, 255, 18))
 
     fun pillFill(control: HunkControl, hover: Float, pressed: Boolean): Color {
         val amount = hover.coerceIn(0f, 1f)
