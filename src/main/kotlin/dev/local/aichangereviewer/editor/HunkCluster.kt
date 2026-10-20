@@ -32,7 +32,6 @@ internal class HunkClusterOverlay(
     private var mark: ControlMark? = null
     private val cluster = Rectangle()
     private var placing = false
-    private var retryPosted = false
 
     init {
         isOpaque = false
@@ -91,7 +90,7 @@ internal class HunkClusterOverlay(
 
     private fun placeNow() {
         val active = mark
-        if (active == null || editor.isDisposed || width <= 0) {
+        if (active == null || editor.isDisposed) {
             isVisible = false
             return
         }
@@ -167,12 +166,8 @@ internal class HunkClusterOverlay(
 
     private fun boundsFor(active: ControlMark): PlacedCluster? {
         val content = editor.contentComponent
-        if (!content.isShowing || !isShowing) {
-            return null
-        }
         val offset = active.offset.coerceIn(0, editor.document.textLength)
         val xy = editor.visualPositionToXY(editor.offsetToVisualPosition(offset))
-        val inOverlay = SwingUtilities.convertPoint(content, xy, this)
         val boxes = active.renderer.layout(editor)
         val last = boxes.lastOrNull() ?: return null
         val clusterWidth = ClusterPlacement.clusterWidth(boxes)
@@ -180,7 +175,8 @@ internal class HunkClusterOverlay(
         val lineX = xy.x
         val usableRight = ClusterPlacement.usableRight(editor)
         val placed = decorations.controlInlayBounds(active.renderer)
-        if (placed != null && placed.width > JBUI.scale(8)) {
+        if (placed != null && placed.width > JBUI.scale(8) && content.isShowing && isShowing) {
+            val inOverlay = SwingUtilities.convertPoint(content, xy, this)
             val placedX = SwingUtilities.convertPoint(content, placed.location, this).x
             if (placedX + 2 < inOverlay.x) {
                 active.renderer.forceOverflow = true
@@ -204,31 +200,19 @@ internal class HunkClusterOverlay(
         val pillHeight = JBUI.scale(22)
         if (fits) {
             decorations.showOverflow(null)
+            if (!content.isShowing || !isShowing) {
+                return null
+            }
+            val inOverlay = SwingUtilities.convertPoint(content, xy, this)
             val y = inOverlay.y + (editor.lineHeight - pillHeight) / 2
             val painted = last.x + last.width
             return PlacedCluster(Rectangle(inOverlay.x + JBUI.scale(4), y, painted, pillHeight), overflow = false)
         }
-        active.renderer.paintedByOverlay = true
+        // The block row paints both pills. The overlay stays hidden so the
+        // two copies cannot stack, and a 0×0 overlay cannot hide them.
+        active.renderer.paintedByOverlay = false
         decorations.showOverflow(active.renderer)
-        val row = decorations.overflowBounds()
-        if (row == null) {
-            if (!retryPosted) {
-                retryPosted = true
-                SwingUtilities.invokeLater {
-                    retryPosted = false
-                    place()
-                }
-            }
-            return null
-        }
-        val rowInOverlay = SwingUtilities.convertRectangle(content, row, this)
-        val visible = editor.scrollingModel.visibleArea
-        val visibleInOverlay = SwingUtilities.convertRectangle(content, visible, this)
-        val painted = last.x + last.width
-        val right = SwingUtilities.convertPoint(content, java.awt.Point(usableRight, 0), this).x
-        val origin = (right - pad - painted).coerceAtLeast(visibleInOverlay.x + pad)
-        val y = rowInOverlay.y + (rowInOverlay.height - pillHeight) / 2
-        return PlacedCluster(Rectangle(origin, y, painted, pillHeight), overflow = true)
+        return null
     }
 
     private data class PlacedCluster(val bounds: Rectangle, val overflow: Boolean)

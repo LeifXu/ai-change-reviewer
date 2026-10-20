@@ -99,6 +99,20 @@ internal class EditorDecorations(
         if (disposed || editor.isDisposed) {
             return null
         }
+        val row = overflowInlay
+        val rowRenderer = overflowRenderer
+        if (row != null && row.isValid && rowRenderer != null && rowRenderer.expanded) {
+            val bounds = row.bounds
+            val painter = row.renderer as? OverflowControlsRow
+            if (bounds != null && painter != null &&
+                point.y >= bounds.y && point.y < bounds.y + bounds.height
+            ) {
+                val relative = point.x - painter.clusterOrigin(editor, bounds)
+                if (rowRenderer.controlAt(editor, relative) != null) {
+                    return LocatedControl(rowRenderer, relative)
+                }
+            }
+        }
         for (inlay in inlays) {
             if (!inlay.isValid) {
                 continue
@@ -152,6 +166,7 @@ internal class EditorDecorations(
 
     fun repaintCluster(renderer: ReviewControlsRenderer) {
         cluster?.repaint()
+        overflowInlay?.repaint()
         repaintControls(renderer)
     }
 
@@ -179,7 +194,7 @@ internal class EditorDecorations(
             true,
             false,
             0,
-            OverflowControlsRow(),
+            OverflowControlsRow(renderer),
         ) ?: return
         inlay.putUserData(EditorReviewKeys.HUNK_ID, renderer.hunkId)
         inlay.putUserData(EditorReviewKeys.ROLE, EditorReviewKeys.CONTROLS)
@@ -233,6 +248,7 @@ internal class EditorDecorations(
         if (changed || controlMarks.any { it.renderer.hover.moving(now) }) {
             repaintControls(active)
             cluster?.repaint()
+            overflowInlay?.repaint()
             kick()
         }
     }
@@ -830,6 +846,7 @@ internal class EditorDecorations(
                 repaintControls(mark.renderer)
             }
             cluster?.repaint()
+            overflowInlay?.repaint()
         }
         if (!busy) {
             timer.stop()

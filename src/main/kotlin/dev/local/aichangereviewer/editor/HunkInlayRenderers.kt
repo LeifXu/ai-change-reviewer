@@ -456,17 +456,70 @@ internal object ClusterPlacement {
 /**
  * Empty block row under a hunk whose line-end cluster does not fit.
  *
- * The row contains no code, so the overlay can paint Accept / Reject here
- * without covering glyphs. Width stays neutral so the editor does not scroll.
+ * Accept and Reject are painted on this row, right-aligned inside the visible
+ * editor, so both pills stay on screen. Width stays neutral so the editor
+ * does not grow a horizontal scrollbar.
  */
-internal class OverflowControlsRow : EditorCustomElementRenderer {
+internal class OverflowControlsRow(
+    private val renderer: ReviewControlsRenderer,
+) : EditorCustomElementRenderer {
     override fun calcWidthInPixels(inlay: Inlay<*>): Int = InlayPaint.SCROLL_NEUTRAL
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
         return inlay.editor.lineHeight.coerceAtLeast(JBUI.scale(22))
     }
 
-    override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) = Unit
+    /** Left edge of the cluster inside [region], in the same coordinates. */
+    fun clusterOrigin(editor: Editor, region: Rectangle): Int {
+        val boxes = renderer.layout(editor)
+        val painted = boxes.lastOrNull()?.let { it.x + it.width } ?: return region.x
+        val pad = JBUI.scale(8)
+        val span = InlayPaint.visibleSpan(editor, region)
+        val bar = (editor as? EditorEx)?.scrollPane?.verticalScrollBar
+        val scrollbar = if (bar != null && bar.isVisible) bar.width else 0
+        val right = region.x + span - scrollbar.coerceAtLeast(0)
+        return (right - pad - painted).coerceAtLeast(region.x + pad)
+    }
+
+    override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
+        if (!renderer.expanded || renderer.reveal < 0.04f) {
+            return
+        }
+        val editor = inlay.editor
+        val canvas = graphics.create() as Graphics2D
+        try {
+            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            val shown = renderer.reveal.coerceIn(0f, 1f)
+            if (shown < 0.999f) {
+                canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
+            }
+            canvas.font = ReviewControlsRenderer.buttonFont(editor)
+            val metrics = canvas.fontMetrics
+            val boxes = renderer.layout(editor)
+            val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
+            val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
+            val origin = clusterOrigin(editor, targetRegion)
+            val arc = pillHeight
+            val now = System.currentTimeMillis()
+            for ((control, label) in ReviewControlsRenderer.LABELS) {
+                val box = boxes.first { it.control == control }
+                val hoverAmount = renderer.hover.amount(control, now)
+                val pressed = renderer.hover.isPressed(control)
+                val x = origin + box.x
+                canvas.color = ReviewColors.pillFill(control, hoverAmount, pressed)
+                canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
+                canvas.color = ReviewColors.pillBorder
+                canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
+                canvas.color = ReviewColors.pillText(control, hoverAmount)
+                val textX = x + (box.width - metrics.stringWidth(label)) / 2
+                val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
+                canvas.drawString(label, textX, textY)
+            }
+        } finally {
+            canvas.dispose()
+        }
+    }
 }
 
 internal object InlayPaint {
