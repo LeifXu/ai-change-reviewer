@@ -418,8 +418,13 @@ internal class GutterMark(
  */
 internal object ClusterPlacement {
     fun fits(naturalX: Int, clusterWidth: Int, visibleRight: Int, pad: Int = JBUI.scale(8)): Boolean {
-        if (visibleRight <= 0) {
+        // Exactly zero means the editor has no viewport yet (headless tests).
+        // A negative edge is a real viewport that the scrollbar and gutter ate.
+        if (visibleRight == 0) {
             return true
+        }
+        if (visibleRight < 0) {
+            return false
         }
         return naturalX + clusterWidth <= visibleRight - pad
     }

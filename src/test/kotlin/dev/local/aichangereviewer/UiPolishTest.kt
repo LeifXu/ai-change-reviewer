@@ -118,6 +118,7 @@ class UiPolishTest : BasePlatformTestCase() {
         assertFalse(ClusterPlacement.fits(360, 120, 400, 8))
         assertFalse(ClusterPlacement.fits(0, 500, 100, 8))
         assertTrue(ClusterPlacement.fits(0, 500, 0, 8))
+        assertFalse(ClusterPlacement.fits(40, 120, -1, 8))
     }
 
     fun testUsableRightRemovesScrollbarAndGutter() {

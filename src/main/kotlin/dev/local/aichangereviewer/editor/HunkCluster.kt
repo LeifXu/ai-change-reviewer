@@ -110,7 +110,19 @@ internal class HunkClusterOverlay(
         }
     }
 
-    override fun getPreferredSize(): Dimension = Dimension(0, 0)
+    /**
+     * The editor layered pane sizes unknown children from their preferred size
+     * and pins them to the top-right. A 0×0 size removes the cluster. Reporting
+     * the pane's size keeps the overlay over the whole editor; [contains] still
+     * limits hits to the pills.
+     */
+    override fun getPreferredSize(): Dimension {
+        val host = parent
+        if (host != null && host.width > 0 && host.height > 0) {
+            return Dimension(host.width, host.height)
+        }
+        return Dimension(0, 0)
+    }
 
     override fun getMinimumSize(): Dimension = Dimension(0, 0)
 
@@ -231,9 +243,12 @@ internal object HunkClusterHost {
         editor.putUserData(OVERLAY, overlay)
         val layered = editorLayer(editor.component)
         if (layered != null) {
+            markFullEditorLayer(overlay)
             layered.setLayer(overlay, JLayeredPane.PALETTE_LAYER)
             layered.add(overlay)
             overlay.setBounds(0, 0, layered.width, layered.height)
+            layered.revalidate()
+            SwingUtilities.invokeLater { overlay.place() }
         }
         val visible = VisibleAreaListener { _: VisibleAreaEvent ->
             val host = overlay.parent ?: return@VisibleAreaListener
@@ -267,6 +282,20 @@ internal object HunkClusterHost {
         val parent = overlay.parent
         parent?.remove(overlay)
         parent?.repaint()
+    }
+
+    /**
+     * EditorImpl stretches children that carry this private marker to the pane.
+     * Without it, doLayout shrinks the overlay to its old 0×0 preferred size.
+     */
+    private fun markFullEditorLayer(overlay: JComponent) {
+        val marker = runCatching {
+            Class.forName("com.intellij.openapi.editor.impl.EditorImpl")
+                .getDeclaredField("CUSTOM_LAYER_MARKER")
+                .apply { isAccessible = true }
+                .get(null)
+        }.getOrNull() ?: return
+        overlay.putClientProperty(marker, java.lang.Boolean.TRUE)
     }
 
     private fun editorLayer(component: java.awt.Component): JLayeredPane? {
