@@ -205,6 +205,9 @@ class ReviewBalloons(private val project: Project) : Disposable {
 
         fun turnText(source: String, files: Int, hunks: Int): String {
             val who = sourceLabel(source)
+            if (files <= 0) {
+                return "$who finished · no new changes"
+            }
             return "$who finished · ${changedPhrase(files)}"
         }
 

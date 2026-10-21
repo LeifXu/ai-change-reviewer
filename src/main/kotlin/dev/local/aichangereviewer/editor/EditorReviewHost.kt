@@ -16,7 +16,6 @@ import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
-import com.intellij.ui.EditorNotifications
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.CaptureStateListener
 import dev.local.aichangereviewer.session.ReviewSessionService
@@ -80,6 +79,14 @@ class EditorReviewHost(private val project: Project) : Disposable {
                 return
             }
             val point = event.mouseEvent.point
+            val logical = editor.xyToLogicalPosition(point)
+            val line = logical.line.coerceIn(0, (editor.document.lineCount - 1).coerceAtLeast(0))
+            val lineOffset = if (editor.document.lineCount == 0) {
+                0
+            } else {
+                editor.document.getLineStartOffset(line)
+            }
+            decorations.focusAt(lineOffset)
             val located = decorations.controlUnder(point)
             decorations.notePointer(located?.renderer)
             val renderer = located?.renderer
@@ -149,7 +156,6 @@ class EditorReviewHost(private val project: Project) : Disposable {
                 refresh(editor)
             }
         }
-        EditorNotifications.getInstance(project).updateAllNotifications()
     }
 
     private fun refresh(editor: Editor) {
@@ -164,6 +170,7 @@ class EditorReviewHost(private val project: Project) : Disposable {
         } else {
             null
         }
+        ReviewToolbarHost.sync(project, editor, this)
         if (change == null) {
             drop(editor)
             return
@@ -185,6 +192,7 @@ class EditorReviewHost(private val project: Project) : Disposable {
     }
 
     private fun drop(editor: Editor) {
+        ReviewToolbarHost.hide(editor)
         val existing = editor.getUserData(DECORATIONS) ?: return
         editor.putUserData(DECORATIONS, null)
         if (!existing.disposed) {

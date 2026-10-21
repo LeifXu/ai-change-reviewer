@@ -11,6 +11,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import dev.local.aichangereviewer.editor.Motion
 import dev.local.aichangereviewer.editor.ReviewColors
+import dev.local.aichangereviewer.editor.ReviewTheme
 import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.session.SkippedFile
 import java.awt.AlphaComposite
@@ -32,6 +33,9 @@ import kotlin.math.sin
 
 internal const val HOVER_INDEX: String = "ai.change.reviewer.hover"
 internal const val ROW_ALPHA: String = "ai.change.reviewer.alpha"
+internal const val FILE_STATS: String = "ai.change.reviewer.fileStats"
+internal const val HUNKS_OPEN: String = "ai.change.reviewer.hunksOpen"
+internal const val CHEVRON_AMOUNT: String = "ai.change.reviewer.chevron"
 
 internal enum class RowAction { ACCEPT, REJECT, DIFF }
 
@@ -74,6 +78,26 @@ internal object RowChrome {
         }?.action
     }
 
+    /** Accept and Reject icons pinned to the hunk card's top-right corner. */
+    fun cornerBoxes(rowWidth: Int): List<ActionBox> {
+        val size = JBUI.scale(22)
+        val gap = JBUI.scale(4)
+        val margin = JBUI.scale(10)
+        val y = JBUI.scale(6)
+        val rejectX = rowWidth - margin - size
+        val acceptX = rejectX - gap - size
+        return listOf(
+            ActionBox(RowAction.ACCEPT, acceptX, y, size, size),
+            ActionBox(RowAction.REJECT, rejectX, y, size, size),
+        )
+    }
+
+    fun hitCorner(rowWidth: Int, x: Int, y: Int): RowAction? {
+        return cornerBoxes(rowWidth).firstOrNull { box ->
+            x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height
+        }?.action
+    }
+
     fun reserve(includeDiff: Boolean): Int {
         val boxes = boxes(JBUI.scale(400), JBUI.scale(40), includeDiff)
         val left = boxes.minOf { it.x }
@@ -111,6 +135,10 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
     private var kind: String = ""
     private var pendingCount: Int = 0
     private var note: String = ""
+    private var stat: String = ""
+    private var hunksOpen = true
+    internal var cardContinued = false
+    private var chevronAmount = 1f
     private var selectedRow = false
     private var hoverRow = false
     private var actionsOn = false
@@ -142,10 +170,16 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
         note = if (parsed.badge == SkippedFile.TOO_LARGE) parsed.badge else ""
         pendingCount = if (note.isEmpty()) parsed.badge.substringBefore('/').toIntOrNull() ?: 0 else 0
         actionsOn = pendingCount > 0
+        val stats = list.getClientProperty(FILE_STATS) as? List<*>
+        stat = stats?.getOrNull(index) as? String ?: ""
+        val openName = list.getClientProperty(HUNKS_OPEN) as? String
+        hunksOpen = openName != null && openName == parsed.name
+        chevronAmount = (list.getClientProperty(CHEVRON_AMOUNT) as? Float) ?: if (hunksOpen) 1f else 0f
         hoverRow = list.getClientProperty(HOVER_INDEX) == index
         selectedRow = selected
         dim = rowAlpha(list, index)
         background = UIUtil.getListBackground()
+        preferredSize = Dimension(JBUI.scale(240), JBUI.scale(52))
         return this
     }
 
@@ -159,8 +193,16 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             }
             canvas.color = background
             canvas.fillRect(0, 0, width, height)
-            paintRowBackground(canvas, width, height, selectedRow, hoverRow)
-            val left = JBUI.scale(12)
+            val wash = if (selectedRow && !cardContinued) ReviewColors.rowSelection else if (hoverRow && !cardContinued) ReviewColors.rowHover else null
+            paintSharedCard(
+                canvas,
+                width,
+                height,
+                if (cardContinued) CardEdge.OPEN_TOP else CardEdge.CLOSED,
+                wash,
+            )
+            paintChevron(canvas, chevronAmount, height)
+            val left = JBUI.scale(22)
             val iconY = ((height - icon.iconHeight) / 2).coerceAtLeast(0)
             icon.paintIcon(this, canvas, left, iconY)
             val textX = left + icon.iconWidth + JBUI.scale(8)
@@ -185,10 +227,8 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             canvas.drawString(shownName, textX, baseline)
             val kindText = kindLetter(kind)
             if (kindText.isNotEmpty()) {
-                canvas.font = nameFont.deriveFont(Font.BOLD)
-                canvas.color = kindColor(kind)
                 val kindX = textX + nameMetrics.stringWidth(shownName) + JBUI.scale(8)
-                canvas.drawString(kindText, kindX, baseline)
+                paintKindBadge(canvas, kindX, baseline, kindText, kindColor(kind))
             }
             if (directory.isNotEmpty()) {
                 baseline += nameMetrics.descent + gap + pathMetrics.ascent
@@ -200,6 +240,8 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
                 paintRowActions(canvas, RowChrome.boxes(width, height, includeDiff = true))
             } else if (note.isNotEmpty()) {
                 drawBadge(canvas, width, height, note)
+            } else if (stat.isNotEmpty()) {
+                paintDiffStat(canvas, width, height, stat)
             } else if (pendingCount > 0) {
                 drawBadge(canvas, width, height, pendingCount.toString())
             }
@@ -253,6 +295,7 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
     private var hoverRow = false
     private var actionsOn = false
     private var dim = 1f
+    internal var closesCard = false
 
     init {
         isOpaque = true
@@ -265,14 +308,15 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
         selected: Boolean,
         cellHasFocus: Boolean,
     ): Component {
-        val raw = value.orEmpty()
+        val raw = value.orEmpty().substringBefore('\u001f')
+        val snippet = value.orEmpty().substringAfter('\u001f', "")
         val parts = raw.split("  ")
         val kind = parts.getOrNull(1).orEmpty()
         status = parts.getOrNull(2).orEmpty().ifEmpty { "PENDING" }
         val line = prettyLine(parts.firstOrNull().orEmpty())
         val kindName = prettyKind(kind)
         titleText = if (kindName.isEmpty()) line else "$line · $kindName"
-        previewText = parts.drop(3).joinToString("  ")
+        previewText = if (snippet.isNotEmpty()) snippet else parts.drop(3).joinToString("  ")
         markColor = kindColor(kind)
         actionsOn = status == "PENDING"
         hoverRow = list.getClientProperty(HOVER_INDEX) == index
@@ -281,6 +325,8 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
         dim = if (faded) rowAlpha(list, index).coerceAtMost(0.72f) else rowAlpha(list, index)
         titleColor = if (faded) ReviewColors.mutedText else UIUtil.getListForeground()
         background = UIUtil.getListBackground()
+        val previewLines = previewText.lineSequence().count { it.isNotEmpty() }.coerceIn(0, MiniDiff.MAX_LINES)
+        preferredSize = Dimension(JBUI.scale(240), JBUI.scale(28) + JBUI.scale(18) * (1 + previewLines))
         return this
     }
 
@@ -294,9 +340,35 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
             }
             canvas.color = background
             canvas.fillRect(0, 0, width, height)
-            paintRowBackground(canvas, width, height, selectedRow, hoverRow)
-            val left = JBUI.scale(14)
-            drawStatusMark(canvas, left, height / 2, status, markColor)
+            val wash = when {
+                selectedRow -> Motion.withAlpha(markColor, 0.10f)
+                hoverRow -> ReviewColors.rowHover
+                else -> null
+            }
+            paintSharedCard(
+                canvas,
+                width,
+                height,
+                if (closesCard) CardEdge.CLOSE_BOTTOM else CardEdge.MIDDLE,
+                wash,
+            )
+            val inset = JBUI.scale(6)
+            canvas.color = ReviewColors.cardLine
+            canvas.drawLine(inset + JBUI.scale(12), 0, width - inset - JBUI.scale(12), 0)
+            if (selectedRow) {
+                val bar = JBUI.scale(3)
+                canvas.color = markColor
+                canvas.fillRoundRect(
+                    inset + JBUI.scale(4),
+                    JBUI.scale(8),
+                    bar,
+                    (height - JBUI.scale(16)).coerceAtLeast(bar),
+                    bar,
+                    bar,
+                )
+            }
+            val left = JBUI.scale(28)
+            drawStatusMark(canvas, left, JBUI.scale(16), status, markColor)
             val textX = left + JBUI.scale(16)
             val nameFont = UIUtil.getLabelFont().deriveFont(Font.PLAIN)
             val previewFont = editorFont()
@@ -305,21 +377,44 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
             canvas.font = previewFont
             val previewMetrics = canvas.fontMetrics
             val showPreview = previewText.isNotEmpty()
-            val block = nameMetrics.height + if (showPreview) previewMetrics.height else 0
-            var baseline = (height - block) / 2 + nameMetrics.ascent
-            val reserve = if (hoverRow && actionsOn) RowChrome.reserve(includeDiff = false) else JBUI.scale(12)
-            val textLimit = (width - textX - reserve).coerceAtLeast(JBUI.scale(24))
+            var baseline = JBUI.scale(8) + nameMetrics.ascent
+            val edgePad = JBUI.scale(16)
+            val titleReserve = if (hoverRow && actionsOn) JBUI.scale(56) else edgePad
+            val titleLimit = (width - textX - titleReserve).coerceAtLeast(JBUI.scale(24))
+            val rowLeft = inset + JBUI.scale(8)
+            val rowRight = width - inset - JBUI.scale(8)
+            val rowWidth = (rowRight - rowLeft).coerceAtLeast(JBUI.scale(24))
+            val previewLimit = (rowRight - textX).coerceAtLeast(JBUI.scale(24))
             canvas.font = nameFont
             canvas.color = titleColor
-            canvas.drawString(clipText(nameMetrics, titleText, textLimit), textX, baseline)
+            canvas.drawString(clipText(nameMetrics, titleText, titleLimit), textX, baseline)
             if (showPreview) {
-                baseline += nameMetrics.descent + previewMetrics.ascent
                 canvas.font = previewFont
-                canvas.color = ReviewColors.mutedText
-                canvas.drawString(clipText(previewMetrics, previewText, textLimit), textX, baseline)
+                val previewLines = previewText.split('\n').take(4)
+                var lineY = baseline + nameMetrics.descent + JBUI.scale(4)
+                for (line in previewLines) {
+                    val addedLine = line.startsWith("+")
+                    val removedLine = line.startsWith("-")
+                    val blank = line.endsWith("(blank line)")
+                    canvas.color = when {
+                        addedLine -> Motion.withAlpha(ReviewColors.kindAdded, 0.16f)
+                        removedLine -> Motion.withAlpha(ReviewColors.kindDeleted, 0.16f)
+                        else -> ReviewColors.badgeFill
+                    }
+                    val rowH = previewMetrics.height + JBUI.scale(2)
+                    canvas.fillRoundRect(rowLeft, lineY, rowWidth, rowH, JBUI.scale(4), JBUI.scale(4))
+                    canvas.color = when {
+                        blank -> ReviewColors.mutedText
+                        addedLine -> ReviewColors.kindAdded
+                        removedLine -> ReviewColors.kindDeleted
+                        else -> ReviewColors.mutedText
+                    }
+                    canvas.drawString(clipText(previewMetrics, line, previewLimit), textX, lineY + previewMetrics.ascent)
+                    lineY += rowH
+                }
             }
             if (hoverRow && actionsOn) {
-                paintRowActions(canvas, RowChrome.boxes(width, height, includeDiff = false))
+                paintCornerActions(canvas, RowChrome.cornerBoxes(width))
             }
         } finally {
             canvas.dispose()
@@ -347,7 +442,7 @@ internal class ThinProgress : JPanel() {
         val canvas = graphics.create() as Graphics2D
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val bar = JBUI.scale(3)
+            val bar = JBUI.scale(4)
             val y = (height - bar) / 2
             canvas.color = ReviewColors.barTrack
             canvas.fillRoundRect(0, y, width, bar, bar, bar)
@@ -431,7 +526,7 @@ internal class CaptureDot : JPanel() {
 internal class HeaderCard : JPanel(BorderLayout()) {
     init {
         isOpaque = false
-        border = JBUI.Borders.empty(10, 12, 10, 12)
+        border = JBUI.Borders.empty(6, 12, 4, 12)
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -449,10 +544,11 @@ internal class HeaderCard : JPanel(BorderLayout()) {
     }
 }
 
-internal class StatusChip : JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)) {
+internal class StatusChip : JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0)) {
     init {
         isOpaque = false
-        border = JBUI.Borders.empty(3, 8, 3, 10)
+        border = JBUI.Borders.empty(1, 6, 1, 8)
+        alignmentY = CENTER_ALIGNMENT
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -468,6 +564,7 @@ internal class StatusChip : JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)
 }
 
 internal class PillButton(text: String, var emphasized: Boolean) : javax.swing.JButton(text) {
+    var quiet: Boolean = false
     private var hover = false
 
     init {
@@ -492,6 +589,10 @@ internal class PillButton(text: String, var emphasized: Boolean) : javax.swing.J
     }
 
     override fun getPreferredSize(): Dimension {
+        if (quiet && text.isNullOrEmpty()) {
+            val side = JBUI.scale(22)
+            return Dimension(side, side)
+        }
         val base = super.getPreferredSize()
         val extra = if (icon != null) JBUI.scale(6) else 0
         val width = if (text == "···") JBUI.scale(32) else base.width + extra
@@ -503,18 +604,23 @@ internal class PillButton(text: String, var emphasized: Boolean) : javax.swing.J
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-            val arc = height
+            val arc = JBUI.scale(dev.local.aichangereviewer.editor.ReviewTheme.RADIUS_MD)
             val fill = when {
+                quiet && !hover -> null
                 !isEnabled -> ReviewColors.badgeFill
                 emphasized && hover -> ReviewColors.acceptFillHover
                 emphasized -> ReviewColors.acceptFill
                 hover -> ReviewColors.rejectFillHover
                 else -> ReviewColors.rejectFill
             }
-            canvas.color = fill
-            canvas.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
-            canvas.color = ReviewColors.pillBorder
-            canvas.drawRoundRect(0, 0, width - 2, height - 2, arc, arc)
+            if (fill != null) {
+                canvas.color = fill
+                canvas.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+                if (!quiet) {
+                    canvas.color = ReviewColors.pillBorder
+                    canvas.drawRoundRect(0, 0, width - 2, height - 2, arc, arc)
+                }
+            }
             canvas.font = font
             canvas.color = when {
                 emphasized -> ReviewColors.acceptText
@@ -523,7 +629,9 @@ internal class PillButton(text: String, var emphasized: Boolean) : javax.swing.J
             val label = text.orEmpty()
             val metrics = canvas.fontMetrics
             var textX = (width - metrics.stringWidth(label)) / 2
-            if (icon != null && label.isNotEmpty()) {
+            if (icon != null && label.isEmpty()) {
+                icon.paintIcon(this, canvas, (width - icon.iconWidth) / 2, (height - icon.iconHeight) / 2)
+            } else if (icon != null && label.isNotEmpty()) {
                 val iconX = JBUI.scale(10)
                 icon.paintIcon(this, canvas, iconX, (height - icon.iconHeight) / 2)
                 textX = iconX + icon.iconWidth + JBUI.scale(6)
@@ -536,16 +644,56 @@ internal class PillButton(text: String, var emphasized: Boolean) : javax.swing.J
     }
 }
 
-private fun paintRowBackground(canvas: Graphics2D, width: Int, height: Int, selected: Boolean, hover: Boolean) {
-    if (!selected && !hover) {
+private fun paintCornerActions(canvas: Graphics2D, boxes: List<ActionBox>) {
+    canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    for (box in boxes) {
+        val accept = box.action == RowAction.ACCEPT
+        canvas.color = ReviewColors.badgeFill
+        canvas.fillRoundRect(box.x, box.y, box.width, box.height, box.height, box.height)
+        canvas.color = if (accept) ReviewColors.kindAdded else ReviewColors.kindDeleted
+        canvas.stroke = BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        val midX = box.x + box.width / 2
+        val midY = box.y + box.height / 2
+        if (accept) {
+            canvas.drawLine(midX - JBUI.scale(4), midY, midX - JBUI.scale(1), midY + JBUI.scale(3))
+            canvas.drawLine(midX - JBUI.scale(1), midY + JBUI.scale(3), midX + JBUI.scale(4), midY - JBUI.scale(3))
+        } else {
+            val arm = JBUI.scale(3)
+            canvas.drawLine(midX - arm, midY - arm, midX + arm, midY + arm)
+            canvas.drawLine(midX + arm, midY - arm, midX - arm, midY + arm)
+        }
+    }
+}
+
+private fun paintKindBadge(canvas: Graphics2D, x: Int, baseline: Int, letter: String, color: java.awt.Color) {
+    canvas.font = ReviewTheme.meta().deriveFont(Font.BOLD)
+    val metrics = canvas.fontMetrics
+    val padX = JBUI.scale(5)
+    val badgeW = metrics.stringWidth(letter) + padX * 2
+    val badgeH = JBUI.scale(16)
+    val y = baseline - metrics.ascent + (metrics.height - badgeH) / 2
+    canvas.color = Motion.withAlpha(color, 0.16f)
+    canvas.fillRoundRect(x, y, badgeW, badgeH, badgeH, badgeH)
+    canvas.color = color
+    canvas.drawString(letter, x + padX, y + (badgeH - metrics.height) / 2 + metrics.ascent)
+}
+
+private fun paintDiffStat(canvas: Graphics2D, cellWidth: Int, cellHeight: Int, stat: String) {
+    val parts = stat.split(' ').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) {
         return
     }
-    canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    val insetX = JBUI.scale(6)
-    val insetY = JBUI.scale(3)
-    val arc = JBUI.scale(12)
-    canvas.color = if (selected) ReviewColors.rowSelection else ReviewColors.rowHover
-    canvas.fillRoundRect(insetX, insetY, (width - insetX * 2).coerceAtLeast(1), (height - insetY * 2).coerceAtLeast(1), arc, arc)
+    canvas.font = ReviewTheme.meta()
+    val metrics = canvas.fontMetrics
+    val gap = JBUI.scale(ReviewTheme.SPACE_SM)
+    val total = parts.sumOf { metrics.stringWidth(it) } + gap * (parts.size - 1)
+    var x = cellWidth - total - JBUI.scale(ReviewTheme.SPACE_MD)
+    val y = (cellHeight - metrics.height) / 2 + metrics.ascent
+    for (part in parts) {
+        canvas.color = if (part.startsWith("+")) ReviewColors.kindAdded else ReviewColors.kindDeleted
+        canvas.drawString(part, x, y)
+        x += metrics.stringWidth(part) + gap
+    }
 }
 
 private fun paintRowActions(canvas: Graphics2D, boxes: List<ActionBox>) {
@@ -556,7 +704,7 @@ private fun paintRowActions(canvas: Graphics2D, boxes: List<ActionBox>) {
     for (box in boxes) {
         val primary = box.action == RowAction.ACCEPT
         canvas.color = if (primary) ReviewColors.acceptFill else ReviewColors.rejectFill
-        val arc = box.height
+        val arc = JBUI.scale(ReviewTheme.RADIUS_SM)
         canvas.fillRoundRect(box.x, box.y, box.width, box.height, arc, arc)
         canvas.color = ReviewColors.pillBorder
         canvas.drawRoundRect(box.x, box.y, box.width - 1, box.height - 1, arc, arc)
@@ -710,4 +858,120 @@ internal class WrapLayout : java.awt.LayoutManager {
         val resultWidth = if (width > parent.width && parent.width > 0) parent.width else used.coerceAtLeast(1)
         return Dimension(if (parent.width > 0 && !apply) parent.width else resultWidth, (y + rowHeight).coerceAtLeast(1))
     }
+}
+
+/** One row in the tool window: a file card, or a hunk nested under the open file. */
+internal data class AccordionRow(
+    val fileIndex: Int,
+    val hunkIndex: Int,
+    val text: String,
+)
+
+internal class AccordionRenderer(project: Project) : ListCellRenderer<AccordionRow> {
+    private val files = FileChangeRenderer(project)
+    private val hunks = HunkRenderer()
+
+    override fun getListCellRendererComponent(
+        list: JList<out AccordionRow>,
+        value: AccordionRow,
+        index: Int,
+        isSelected: Boolean,
+        cellHasFocus: Boolean,
+    ): Component {
+        val model = list.model
+        val next = if (index + 1 < model.size) model.getElementAt(index + 1) else null
+        val moreHunks = next != null && value.fileIndex >= 0 && next.fileIndex == value.fileIndex && next.hunkIndex >= 0
+        @Suppress("UNCHECKED_CAST")
+        val strings = list as JList<String>
+        return if (value.hunkIndex < 0) {
+            files.cardContinued = moreHunks
+            files.getListCellRendererComponent(strings, value.text, index, isSelected, cellHasFocus)
+        } else {
+            hunks.closesCard = !moreHunks
+            hunks.getListCellRendererComponent(strings, value.text, index, isSelected, cellHasFocus)
+        }
+    }
+}
+
+private enum class CardEdge { CLOSED, OPEN_TOP, MIDDLE, CLOSE_BOTTOM }
+
+private fun paintChevron(canvas: Graphics2D, amount: Float, height: Int) {
+    val copy = canvas.create() as Graphics2D
+    try {
+        copy.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        copy.translate(JBUI.scale(13), height / 2)
+        // 0 points right (collapsed). 90 degrees counter-clockwise points down (expanded).
+        copy.rotate(Math.toRadians(amount.coerceIn(0f, 1f) * 90.0))
+        copy.color = ReviewColors.mutedText
+        copy.stroke = BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        val arm = JBUI.scale(4).toFloat()
+        val back = (-arm / 2).toInt()
+        val tip = (arm / 2).toInt()
+        copy.drawLine(back, (-arm).toInt(), tip, 0)
+        copy.drawLine(tip, 0, back, arm.toInt())
+    } finally {
+        copy.dispose()
+    }
+}
+
+/**
+ * One file card. Hunk rows continue the same fill: the file row keeps the top
+ * corners, middle hunks are square, and the last hunk closes the bottom.
+ */
+private fun paintSharedCard(
+    canvas: Graphics2D,
+    width: Int,
+    height: Int,
+    edge: CardEdge,
+    wash: java.awt.Color?,
+) {
+    val insetX = JBUI.scale(6)
+    val arc = JBUI.scale(ReviewTheme.RADIUS_LG)
+    val x = insetX
+    val w = (width - insetX * 2).coerceAtLeast(1)
+    val topGap = if (edge == CardEdge.CLOSED || edge == CardEdge.OPEN_TOP) JBUI.scale(3) else 0
+    val bottomGap = if (edge == CardEdge.CLOSED || edge == CardEdge.CLOSE_BOTTOM) JBUI.scale(3) else 0
+    val y = topGap
+    val h = (height - topGap - bottomGap).coerceAtLeast(1)
+    val previous = canvas.clip
+    canvas.clipRect(0, 0, width, height)
+    fun shape() {
+        when (edge) {
+            CardEdge.CLOSED -> canvas.fillRoundRect(x, y, w, h, arc, arc)
+            CardEdge.OPEN_TOP -> canvas.fillRoundRect(x, y, w, h + arc, arc, arc)
+            CardEdge.MIDDLE -> canvas.fillRect(x, 0, w, height)
+            CardEdge.CLOSE_BOTTOM -> canvas.fillRoundRect(x, y - arc, w, h + arc, arc, arc)
+        }
+    }
+    canvas.color = ReviewColors.cardFill
+    shape()
+    if (wash != null) {
+        // Keep the tint inside the stroke so it cannot paint past the card.
+        val inner = 2
+        val saved = canvas.clip
+        canvas.clipRect(x + inner, 0, (w - inner * 2).coerceAtLeast(1), height)
+        canvas.color = wash
+        when (edge) {
+            CardEdge.CLOSE_BOTTOM -> canvas.fillRoundRect(x, y - arc, w, h + arc, arc, arc)
+            CardEdge.CLOSED -> canvas.fillRoundRect(x, y, w, h, arc, arc)
+            else -> canvas.fillRect(x, 0, w, height)
+        }
+        canvas.clip = saved
+    }
+    canvas.color = ReviewColors.cardLine
+    val borderHint = canvas.getRenderingHint(RenderingHints.KEY_ANTIALIASING)
+    if (edge == CardEdge.MIDDLE) {
+        canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF)
+    }
+    when (edge) {
+        CardEdge.CLOSED -> canvas.drawRoundRect(x, y, w, h, arc, arc)
+        CardEdge.OPEN_TOP -> canvas.drawRoundRect(x, y, w, h + arc, arc, arc)
+        CardEdge.MIDDLE -> {
+            canvas.drawLine(x, 0, x, height)
+            canvas.drawLine(x + w - 1, 0, x + w - 1, height)
+        }
+        CardEdge.CLOSE_BOTTOM -> canvas.drawRoundRect(x, y - arc, w, h + arc, arc, arc)
+    }
+    canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, borderHint)
+    canvas.clip = previous
 }
