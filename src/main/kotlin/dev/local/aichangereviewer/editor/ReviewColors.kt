@@ -68,6 +68,50 @@ internal object ReviewColors {
     val cardLine: Color = JBColor(Color(0, 0, 0, 22), Color(255, 255, 255, 28))
     val chipFill: Color = JBColor(Color(0, 0, 0, 10), Color(255, 255, 255, 18))
 
+    val chipAcceptFillLight: Color = Color(0xE7, 0xF6, 0xEC)
+    val chipAcceptFillDark: Color = Color(0x1C, 0x33, 0x28)
+    val chipAcceptFill: Color = JBColor(chipAcceptFillLight, chipAcceptFillDark)
+    val chipAcceptFillHover: Color = JBColor(Color(0xD7, 0xF0, 0xE0), Color(0x24, 0x40, 0x32))
+    val chipAcceptTextLight: Color = Color(0x1A, 0x7F, 0x37)
+    val chipAcceptTextDark: Color = Color(0x7D, 0xD3, 0xA0)
+    val chipAcceptText: Color = JBColor(chipAcceptTextLight, chipAcceptTextDark)
+    val chipAcceptBorderLight: Color = Color(0x8F, 0xC9, 0xA4)
+    val chipAcceptBorderDark: Color = Color(0x3D, 0x7A, 0x58)
+    val chipAcceptBorder: Color = JBColor(chipAcceptBorderLight, chipAcceptBorderDark)
+    val chipRejectFillLight: Color = Color(0, 0, 0, 0)
+    val chipRejectFillDark: Color = Color(0, 0, 0, 0)
+    val chipRejectFill: Color = JBColor(chipRejectFillLight, chipRejectFillDark)
+    val chipRejectFillHover: Color = JBColor(Color(0, 0, 0, 16), Color(255, 255, 255, 20))
+    val chipRejectTextLight: Color = Color(0x5C, 0x65, 0x70)
+    val chipRejectTextDark: Color = Color(0xC2, 0xC8, 0xD0)
+    val chipRejectText: Color = JBColor(chipRejectTextLight, chipRejectTextDark)
+    val chipRejectBorderLight: Color = Color(0xD0, 0xD7, 0xDE)
+    val chipRejectBorderDark: Color = Color(0x6E, 0x76, 0x81)
+    val chipRejectBorder: Color = JBColor(chipRejectBorderLight, chipRejectBorderDark)
+
+    fun chipFill(control: HunkControl, hover: Float, pressed: Boolean): Color {
+        val amount = if (pressed) 1f else hover.coerceIn(0f, 1f)
+        return when (control) {
+            HunkControl.ACCEPT -> mixNamed(chipAcceptFill, chipAcceptFillHover, amount)
+            HunkControl.REJECT -> mixNamed(chipRejectFill, chipRejectFillHover, amount)
+            HunkControl.DIFF -> mixNamed(ghostFill, ghostFillHover, amount)
+        }
+    }
+
+    fun chipBorder(control: HunkControl, strong: Boolean): Color {
+        return when (control) {
+            HunkControl.ACCEPT -> if (strong) chipAcceptText else chipAcceptBorder
+            else -> chipRejectBorder
+        }
+    }
+
+    fun chipText(control: HunkControl): Color {
+        return when (control) {
+            HunkControl.ACCEPT -> chipAcceptText
+            else -> chipRejectText
+        }
+    }
+
     fun pillFill(control: HunkControl, hover: Float, pressed: Boolean): Color {
         val amount = hover.coerceIn(0f, 1f)
         return when (control) {

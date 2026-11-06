@@ -154,10 +154,12 @@ internal class EditorDecorations(
             val focused = mark.renderer === pointerRenderer ||
                 mark.renderer.covers(editor, offset) ||
                 (pointed != null && mark.renderer.covers(editor, pointed))
-            if (mark.renderer.expanded != focused) {
-                mark.renderer.expanded = focused
-                val inlay = inlays.firstOrNull { it.renderer === mark.renderer && it.isValid }
-                inlay?.update()
+            if (!mark.renderer.expanded) {
+                mark.renderer.expanded = true
+                inlays.firstOrNull { it.renderer === mark.renderer && it.isValid }?.update()
+            }
+            if (mark.renderer.emphasized != focused) {
+                mark.renderer.emphasized = focused
                 repaintControls(mark.renderer)
             }
         }
@@ -507,7 +509,9 @@ internal class EditorDecorations(
         }
         val inlay = editor.inlayModel.addAfterLineEndElement(
             offset,
-            true,
+            com.intellij.openapi.editor.InlayProperties()
+                .relatesToPrecedingText(true)
+                .priority(CONTROLS_PRIORITY),
             renderer,
         ) ?: return
         inlay.putUserData(EditorReviewKeys.HUNK_ID, hunk.id)
@@ -961,7 +965,12 @@ internal class EditorDecorations(
 
     companion object {
         private const val DELETED_PRIORITY: Int = 100
-        private const val CONTROLS_PRIORITY: Int = 300
+
+        /**
+         * Lower than the default 0, so inspection and error inlays stay closer
+         * to the code and these buttons sit past them.
+         */
+        private const val CONTROLS_PRIORITY: Int = -100
     }
 }
 

@@ -110,18 +110,12 @@ internal class HunkClusterOverlay(
     }
 
     /**
-     * The editor layered pane sizes unknown children from their preferred size
-     * and pins them to the top-right. A 0×0 size removes the cluster. Reporting
-     * the pane's size keeps the overlay over the whole editor; [contains] still
-     * limits hits to the pills.
+     * Preferred height must stay 0. [EditorImpl.PanelWithFloatingToolbar.doLayout]
+     * subtracts a non-custom child's preferred height from the vertical scrollbar
+     * and then a later 0-height child resets the scrollbar's y, so the next pass
+     * subtracts again. The custom-layer marker stretches this overlay instead.
      */
-    override fun getPreferredSize(): Dimension {
-        val host = parent
-        if (host != null && host.width > 0 && host.height > 0) {
-            return Dimension(host.width, host.height)
-        }
-        return Dimension(0, 0)
-    }
+    override fun getPreferredSize(): Dimension = Dimension(0, 0)
 
     override fun getMinimumSize(): Dimension = Dimension(0, 0)
 
@@ -139,26 +133,8 @@ internal class HunkClusterOverlay(
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             canvas.font = ReviewControlsRenderer.buttonFont(editor)
-            val metrics = canvas.fontMetrics
-            val boxes = active.renderer.layout(editor)
-            val pillHeight = JBUI.scale(22)
-            val y = cluster.y
-            val arc = pillHeight
-            val now = System.currentTimeMillis()
-            for ((control, label) in ReviewControlsRenderer.LABELS) {
-                val box = boxes.first { it.control == control }
-                val hoverAmount = active.renderer.hover.amount(control, now)
-                val pressed = active.renderer.hover.isPressed(control)
-                val x = cluster.x + box.x
-                canvas.color = ReviewColors.pillFill(control, hoverAmount, pressed)
-                canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
-                canvas.color = ReviewColors.pillBorder
-                canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
-                canvas.color = ReviewColors.pillText(control, hoverAmount)
-                val textX = x + (box.width - metrics.stringWidth(label)) / 2
-                val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-                canvas.drawString(label, textX, textY)
-            }
+            val pillHeight = JBUI.scale(18)
+            active.renderer.paintChips(editor, canvas, cluster.x, cluster.y, pillHeight)
         } finally {
             canvas.dispose()
         }

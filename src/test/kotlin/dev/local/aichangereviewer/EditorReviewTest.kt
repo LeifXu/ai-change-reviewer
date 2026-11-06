@@ -29,6 +29,7 @@ import dev.local.aichangereviewer.editor.PendingHunks
 import dev.local.aichangereviewer.editor.ReviewColors
 import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
 import dev.local.aichangereviewer.editor.ReviewFloatingToolbar
+import dev.local.aichangereviewer.editor.HunkClusterOverlay
 import dev.local.aichangereviewer.editor.ReviewToolbarOverlay
 import dev.local.aichangereviewer.editor.ReviewTheme
 import dev.local.aichangereviewer.editor.WordSpans
@@ -46,6 +47,7 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Rectangle
+import javax.imageio.ImageIO
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.InputEvent
@@ -498,6 +500,127 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals("1 of 1", label!!.text)
     }
 
+    fun testReviewChromeStaysStableAcrossUpdates() {
+        val file = file("src/stable.txt", "alpha\nkeep\nbeta\n")
+        service().startCapture()
+        edit(file, "ALPHA\nkeep\nBETA\n")
+        val editor = openEditor(file)
+        dispatch()
+        val pane = toolbarOverlay(editor)!!.parent!!
+        pane.setBounds(0, 0, 640, 480)
+        pane.doLayout()
+        dispatch()
+        val before = chromeSnapshot(editor)
+        val decorations = host().decorations(editor)
+        assertNotNull(decorations)
+        val change = changeEnding("stable.txt")
+        repeat(8) {
+            decorations!!.apply(change)
+            pane.doLayout()
+            dispatch()
+        }
+        val after = chromeSnapshot(editor)
+        assertEquals(before.blockInlays, after.blockInlays)
+        assertEquals(before.lineEndInlays, after.lineEndInlays)
+        assertEquals(before.contentBottom, after.contentBottom)
+        assertEquals(before.scrollbarHeight, after.scrollbarHeight)
+        assertEquals(before.scrollbarMaximum, after.scrollbarMaximum)
+        assertEquals(2, before.lineEndInlays)
+        val bar = (editor as com.intellij.openapi.editor.ex.EditorEx).scrollPane.verticalScrollBar
+        bar.setBounds(620, 0, 14, pane.height)
+        repeat(6) {
+            pane.doLayout()
+        }
+        assertEquals(pane.height, bar.height)
+        assertEquals(0, bar.y)
+        val cluster = pane.components.filterIsInstance<HunkClusterOverlay>().single()
+        assertEquals(0, cluster.preferredSize.height)
+        assertEquals(pane.width, cluster.width)
+        assertEquals(pane.height, cluster.height)
+        val controls = editor.inlayModel.getAfterLineEndElementsInRange(0, editor.document.textLength)
+            .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
+        assertEquals(2, controls.size)
+        assertTrue(controls.all { it.widthInPixels > 8 })
+        writeInlineActionShots(editor, controls.first().renderer as dev.local.aichangereviewer.editor.ReviewControlsRenderer)
+    }
+
+    private fun writeInlineActionShots(editor: Editor, renderer: dev.local.aichangereviewer.editor.ReviewControlsRenderer) {
+        val dir = File("/opt/cursor/artifacts")
+        dir.mkdirs()
+        val live = BufferedImage(240, 40, BufferedImage.TYPE_INT_RGB)
+        val liveGraphics = live.createGraphics()
+        liveGraphics.color = Color(0x1E, 0x1F, 0x22)
+        liveGraphics.fillRect(0, 0, live.width, live.height)
+        liveGraphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        liveGraphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        liveGraphics.font = dev.local.aichangereviewer.editor.ReviewControlsRenderer.buttonFont(editor)
+        renderer.paintChips(editor, liveGraphics, 8, 8, com.intellij.util.ui.JBUI.scale(18))
+        liveGraphics.dispose()
+        ImageIO.write(live, "png", File(dir, "inline-actions-after.png"))
+        for (dark in listOf(false, true)) {
+            val theme = if (dark) "dark" else "light"
+            ImageIO.write(chipSample(crude = true, dark = dark), "png", File(dir, "inline-actions-before-$theme.png"))
+            ImageIO.write(chipSample(crude = false, dark = dark), "png", File(dir, "inline-actions-after-$theme.png"))
+        }
+    }
+
+    private fun chipSample(crude: Boolean, dark: Boolean): BufferedImage {
+        val image = BufferedImage(220, 40, BufferedImage.TYPE_INT_RGB)
+        val canvas = image.createGraphics()
+        canvas.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        canvas.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        canvas.color = if (dark) Color(0x1E, 0x1F, 0x22) else Color.WHITE
+        canvas.fillRect(0, 0, image.width, image.height)
+        canvas.font = Font("Dialog", Font.PLAIN, if (crude) 13 else 12)
+        val metrics = canvas.fontMetrics
+        val labels = listOf("Accept" to true, "Reject" to false)
+        var x = 8
+        val height = if (crude) 22 else 18
+        val y = (image.height - height) / 2
+        val arc = if (crude) height else 4
+        for ((label, accept) in labels) {
+            val width = metrics.stringWidth(label) + if (crude) 20 else 12
+            val fill = when {
+                crude && accept && dark -> Color(0x1A, 0x5C, 0x38)
+                crude && accept -> Color(0xD8, 0xF0, 0xE1)
+                crude && dark -> Color(0x2A, 0x2E, 0x34)
+                crude -> Color(0xF4, 0xF5, 0xF7)
+                accept && dark -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptFillDark
+                accept -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptFillLight
+                else -> Color(0, 0, 0, 0)
+            }
+            val border = when {
+                accept && dark -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptBorderDark
+                accept -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptBorderLight
+                dark -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectBorderDark
+                else -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectBorderLight
+            }
+            val text = when {
+                accept && dark -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptTextDark
+                accept -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptTextLight
+                dark -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectTextDark
+                else -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectTextLight
+            }
+            if (fill.alpha != 0) {
+                canvas.color = fill
+                canvas.fillRoundRect(x, y, width, height, arc, arc)
+            }
+            canvas.color = if (crude && !accept) Color(0xD0, 0xD7, 0xDE) else border
+            canvas.drawRoundRect(x, y, width - 1, height - 1, arc, arc)
+            canvas.color = if (crude && accept) {
+                if (dark) Color(0xD4, 0xF5, 0xE0) else Color(0x14, 0x5C, 0x32)
+            } else {
+                text
+            }
+            val textX = x + (width - metrics.stringWidth(label)) / 2
+            val textY = y + (height - metrics.height) / 2 + metrics.ascent
+            canvas.drawString(label, textX, textY)
+            x += width + if (crude) 6 else 4
+        }
+        canvas.dispose()
+        return image
+    }
+
     fun testBannerProgressTextIsFullyVisible() {
         val file = file("src/banner.txt", "alpha\n")
         service().startCapture()
@@ -692,6 +815,27 @@ class EditorReviewTest : BasePlatformTestCase() {
     }
 
     private fun selectedFileEditor(file: VirtualFile) = FileEditorManager.getInstance(project).getSelectedEditor(file)!!
+
+    private data class ChromeSnapshot(
+        val blockInlays: Int,
+        val lineEndInlays: Int,
+        val contentBottom: Int,
+        val scrollbarHeight: Int,
+        val scrollbarMaximum: Int,
+    )
+
+    private fun chromeSnapshot(editor: Editor): ChromeSnapshot {
+        val length = editor.document.textLength
+        val end = editor.visualPositionToXY(editor.offsetToVisualPosition(length))
+        val bar = (editor as com.intellij.openapi.editor.ex.EditorEx).scrollPane.verticalScrollBar
+        return ChromeSnapshot(
+            blockInlays = editor.inlayModel.getBlockElementsInRange(0, length).size,
+            lineEndInlays = editor.inlayModel.getAfterLineEndElementsInRange(0, length).size,
+            contentBottom = end.y + editor.lineHeight,
+            scrollbarHeight = bar.height,
+            scrollbarMaximum = bar.maximum,
+        )
+    }
 
     private fun toolbarOverlay(editor: Editor): ReviewToolbarOverlay? {
         val pending = ArrayDeque<java.awt.Component>()

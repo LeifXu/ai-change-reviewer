@@ -178,11 +178,13 @@ internal class ReviewControlsRenderer(
     var reveal: Float = 1f
 
     /**
-     * Full pills for the hunk under the caret or pointer. Other hunks paint a
-     * one-line summary. Hit testing via [controlAt] stays available either way
-     * so keymap tests do not depend on focus.
+     * Every pending hunk paints Accept and Reject. This stays true so a caret
+     * move does not drop the inlay width back to one pixel.
      */
     var expanded: Boolean = true
+
+    /** Caret or pointer is on this hunk. Painting only, width stays put. */
+    var emphasized: Boolean = false
 
     /** Current-document offsets this hunk covers. A deletion has start == end. */
     var anchorStart: Int = 0
@@ -203,12 +205,12 @@ internal class ReviewControlsRenderer(
 
     fun layout(editor: Editor): List<ControlBox> {
         val metrics = metrics(editor)
-        var x = JBUI.scale(4)
+        var x = JBUI.scale(8)
         val boxes = ArrayList<ControlBox>(LABELS.size)
-        val pad = JBUI.scale(10)
+        val pad = JBUI.scale(6)
         for ((control, label) in LABELS) {
             val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
-            val width = maxOf(JBUI.scale(52), metrics.stringWidth(shown) + pad * 2)
+            val width = maxOf(JBUI.scale(44), metrics.stringWidth(shown) + pad * 2)
             boxes.add(ControlBox(control, x, width))
             x += width + JBUI.scale(GAP)
         }
@@ -265,7 +267,7 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        if (!expanded || !inline) {
+        if (!inline) {
             return InlayPaint.SCROLL_NEUTRAL
         }
         val editor = inlay.editor
@@ -294,11 +296,10 @@ internal class ReviewControlsRenderer(
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
             }
             canvas.font = buttonFont(editor)
-            val metrics = canvas.fontMetrics
-            val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
+            val pillHeight = JBUI.scale(18).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
             paintShift = 0
-            if (!expanded || !inline || reveal < 0.04f || paintedByOverlay) {
+            if (!inline || reveal < 0.04f || paintedByOverlay) {
                 return
             }
             val caretX = editor.visualPositionToXY(
@@ -317,27 +318,31 @@ internal class ReviewControlsRenderer(
                 }
                 return
             }
-            val now = System.currentTimeMillis()
-            val arc = pillHeight
-            for ((control, label) in LABELS) {
-                val box = boxes.first { it.control == control }
-                val hoverAmount = hover.amount(control, now)
-                val pressed = hover.isPressed(control)
-                val x = targetRegion.x + box.x
-                canvas.color = ReviewColors.pillFill(control, hoverAmount, pressed)
-                canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
-                if (control != HunkControl.DIFF || hoverAmount > 0.04f) {
-                    canvas.color = ReviewColors.pillBorder
-                    canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
-                }
-                canvas.color = ReviewColors.pillText(control, hoverAmount)
-                val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
-                val textX = x + (box.width - metrics.stringWidth(shown)) / 2
-                val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-                canvas.drawString(shown, textX, textY)
-            }
+            paintChips(editor, canvas, targetRegion.x, y, pillHeight)
         } finally {
             canvas.dispose()
+        }
+    }
+
+    fun paintChips(editor: Editor, canvas: Graphics2D, originX: Int, y: Int, pillHeight: Int) {
+        val metrics = canvas.fontMetrics
+        val boxes = layout(editor)
+        val arc = JBUI.scale(CHIP_ARC).coerceAtMost(pillHeight / 2)
+        val now = System.currentTimeMillis()
+        for ((control, label) in LABELS) {
+            val box = boxes.first { it.control == control }
+            val hoverAmount = hover.amount(control, now)
+            val pressed = hover.isPressed(control)
+            val x = originX + box.x
+            canvas.color = ReviewColors.chipFill(control, hoverAmount, pressed)
+            canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
+            canvas.color = ReviewColors.chipBorder(control, emphasized || hoverAmount > 0.04f)
+            canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
+            canvas.color = ReviewColors.chipText(control)
+            val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
+            val textX = x + (box.width - metrics.stringWidth(shown)) / 2
+            val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
+            canvas.drawString(shown, textX, textY)
         }
     }
 
@@ -346,7 +351,8 @@ internal class ReviewControlsRenderer(
     }
 
     companion object {
-        internal const val GAP: Int = 6
+        internal const val GAP: Int = 4
+        internal const val CHIP_ARC: Int = 4
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         val LABELS: List<Pair<HunkControl, String>> = listOf(
             HunkControl.ACCEPT to "Accept",
@@ -354,7 +360,7 @@ internal class ReviewControlsRenderer(
         )
 
         fun buttonFont(editor: Editor): Font {
-            val size = editor.colorsScheme.editorFontSize.toFloat().coerceIn(11f, 15f)
+            val size = (editor.colorsScheme.editorFontSize - 1).toFloat().coerceIn(11f, 13f)
             return UIUtil.getLabelFont().deriveFont(Font.PLAIN, size)
         }
 
@@ -495,27 +501,10 @@ internal class OverflowControlsRow(
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
             }
             canvas.font = ReviewControlsRenderer.buttonFont(editor)
-            val metrics = canvas.fontMetrics
-            val boxes = renderer.layout(editor)
-            val pillHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
+            val pillHeight = JBUI.scale(18).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
             val origin = clusterOrigin(editor, targetRegion)
-            val arc = pillHeight
-            val now = System.currentTimeMillis()
-            for ((control, label) in ReviewControlsRenderer.LABELS) {
-                val box = boxes.first { it.control == control }
-                val hoverAmount = renderer.hover.amount(control, now)
-                val pressed = renderer.hover.isPressed(control)
-                val x = origin + box.x
-                canvas.color = ReviewColors.pillFill(control, hoverAmount, pressed)
-                canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
-                canvas.color = ReviewColors.pillBorder
-                canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
-                canvas.color = ReviewColors.pillText(control, hoverAmount)
-                val textX = x + (box.width - metrics.stringWidth(label)) / 2
-                val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-                canvas.drawString(label, textX, textY)
-            }
+            renderer.paintChips(editor, canvas, origin, y, pillHeight)
         } finally {
             canvas.dispose()
         }
