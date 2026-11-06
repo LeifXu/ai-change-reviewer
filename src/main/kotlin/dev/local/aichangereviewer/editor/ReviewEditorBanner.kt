@@ -48,9 +48,9 @@ import javax.swing.Timer
  * cannot carry this capsule (progress text, radius 12, hairline, shadow).
  * The capsule sits on the editor's public [JLayeredPane]. That pane's layout
  * parks unknown children in the top corner and would shrink the scrollbar by
- * their preferred height, so the host reports a zero preferred size and then
- * pins itself over the editor. The capsule is placed at the bottom center.
- * It does not take an editor-notification row.
+ * their preferred height, so the host reports a zero preferred size. The editor
+ * then stretches the host only when it carries [HunkClusterHost.markFullEditorLayer].
+ * The capsule is placed at the bottom center. It does not take an editor-notification row.
  */
 object ReviewEditorBannerProvider {
     const val PROGRESS_NAME: String = "ai.change.reviewer.progress"
@@ -174,6 +174,10 @@ internal object ReviewToolbarHost {
             return
         }
         val layered = editorLayer(editor.component) ?: return
+        // Without this marker, EditorImpl.doLayout collapses the host to its
+        // 0×0 preferred size. pin() then restores the full bounds, which
+        // invalidates the pane and doLayout runs again. The capsule flickers.
+        HunkClusterHost.markFullEditorLayer(overlay)
         // add(Component, Int) is an index, not a layer. Set the layer first.
         layered.setLayer(overlay, JLayeredPane.PALETTE_LAYER)
         layered.add(overlay)
@@ -334,10 +338,12 @@ internal class ReviewToolbarOverlay(
         }
         val size = bar.preferredSize
         val margin = JBUI.scale(ReviewTheme.SPACE_LG)
-        val x = (width - size.width) / 2
-        val y = height - size.height - margin
-        bar.setBounds(x.coerceAtLeast(0), y.coerceAtLeast(0), size.width, size.height)
-        repaint()
+        val nextX = ((width - size.width) / 2).coerceAtLeast(0)
+        val nextY = (height - size.height - margin).coerceAtLeast(0)
+        if (bar.x == nextX && bar.y == nextY && bar.width == size.width && bar.height == size.height) {
+            return
+        }
+        bar.setBounds(nextX, nextY, size.width, size.height)
     }
 
     override fun contains(x: Int, y: Int): Boolean = bar.acceptsHits() && bar.bounds.contains(x, y)

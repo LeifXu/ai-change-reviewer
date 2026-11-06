@@ -29,6 +29,7 @@ import dev.local.aichangereviewer.editor.PendingHunks
 import dev.local.aichangereviewer.editor.ReviewColors
 import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
 import dev.local.aichangereviewer.editor.ReviewFloatingToolbar
+import dev.local.aichangereviewer.editor.ReviewToolbarOverlay
 import dev.local.aichangereviewer.editor.ReviewTheme
 import dev.local.aichangereviewer.editor.WordSpans
 import dev.local.aichangereviewer.editor.ReviewNavigator
@@ -45,6 +46,8 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Rectangle
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.image.BufferedImage
@@ -461,6 +464,40 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(adjacentControls.all { it < adjacentDoc.getLineStartOffset(2) })
     }
 
+    fun testFloatingCapsuleSurvivesEditorLayout() {
+        val file = file("src/capsule.txt", "alpha\n")
+        service().startCapture()
+        edit(file, "ALPHA\n")
+        val editor = openEditor(file)
+        dispatch()
+        val overlay = toolbarOverlay(editor)
+        assertNotNull(overlay)
+        val pane = overlay!!.parent
+        assertNotNull(pane)
+        pane!!.setBounds(0, 0, 640, 480)
+        // Settle once. EditorImpl.doLayout stretches a marked layer to the pane
+        // and collapses every other child to its preferred size. The capsule host
+        // prefers 0×0, so an unmarked host oscillates: layout clears it, pin()
+        // fills it, and the next layout clears it again.
+        pane.doLayout()
+        val resizes = java.util.concurrent.atomic.AtomicInteger()
+        overlay.addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) {
+                resizes.incrementAndGet()
+            }
+        })
+        repeat(6) {
+            pane.doLayout()
+        }
+        assertEquals(pane.width, overlay.width)
+        assertEquals(pane.height, overlay.height)
+        assertTrue(overlay.width > 0)
+        assertEquals(0, resizes.get())
+        val label = findProgress(overlay)
+        assertNotNull(label)
+        assertEquals("1 of 1", label!!.text)
+    }
+
     fun testBannerProgressTextIsFullyVisible() {
         val file = file("src/banner.txt", "alpha\n")
         service().startCapture()
@@ -655,6 +692,23 @@ class EditorReviewTest : BasePlatformTestCase() {
     }
 
     private fun selectedFileEditor(file: VirtualFile) = FileEditorManager.getInstance(project).getSelectedEditor(file)!!
+
+    private fun toolbarOverlay(editor: Editor): ReviewToolbarOverlay? {
+        val pending = ArrayDeque<java.awt.Component>()
+        pending.add(editor.component)
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (current is ReviewToolbarOverlay) {
+                return current
+            }
+            if (current is java.awt.Container) {
+                for (child in current.components) {
+                    pending.add(child)
+                }
+            }
+        }
+        return null
+    }
 
     private fun findProgress(root: java.awt.Component): JLabel? {
         if (root is JLabel && root.name == ReviewEditorBannerProvider.PROGRESS_NAME) {

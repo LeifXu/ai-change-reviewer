@@ -270,9 +270,10 @@ internal object HunkClusterHost {
 
     /**
      * EditorImpl stretches children that carry this private marker to the pane.
-     * Without it, doLayout shrinks the overlay to its old 0×0 preferred size.
+     * Without it, doLayout shrinks the overlay to its preferred size. A 0×0
+     * preferred size then fights any later setBounds and the component flickers.
      */
-    private fun markFullEditorLayer(overlay: JComponent) {
+    internal fun markFullEditorLayer(overlay: JComponent) {
         val marker = runCatching {
             Class.forName("com.intellij.openapi.editor.impl.EditorImpl")
                 .getDeclaredField("CUSTOM_LAYER_MARKER")
