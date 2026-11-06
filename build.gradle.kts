@@ -14,7 +14,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 
     intellijPlatform {
-        goland("2026.2.3")
+        goland("2026.3")
+        // 2026.3 moved VCS out of the core plugin. plugin.xml still depends on the
+        // com.intellij.modules.vcs alias, which is enough at runtime.
+        bundledPlugin("com.intellij.platform.vcs")
         testFramework(TestFrameworkType.Platform)
     }
 }
@@ -32,20 +35,28 @@ extensions.configure<JavaPluginExtension> {
 intellijPlatform {
     pluginConfiguration {
         ideaVersion {
-            sinceBuild = "262"
-            untilBuild = "262.*"
+            sinceBuild = "263"
+            untilBuild = "263.*"
+        }
+    }
+
+    pluginVerification {
+        ides {
+            create(IntelliJPlatformType.GoLand, "2026.3")
+            create(IntelliJPlatformType.PyCharm, "2026.3")
+            create(IntelliJPlatformType.RustRover, "2026.3")
         }
     }
 }
 
-// Preview-only sandbox. The primary dependency stays GoLand 2026.2.3.
+// Preview-only sandbox. The primary dependency stays GoLand 2026.3.
 // IntelliJ IDEA Community (IC) is not published for builds >= 253; the unified
-// IntelliJ IDEA distribution is the license-free 262 target.
+// IntelliJ IDEA distribution is the license-free 263 target.
 intellijPlatformTesting {
     runIde {
         register("runIdePreview") {
             type = IntelliJPlatformType.IntellijIdea
-            version = "2026.2.3"
+            version = "2026.3"
             useInstaller = true
         }
     }

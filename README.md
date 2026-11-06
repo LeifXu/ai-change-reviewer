@@ -1,18 +1,18 @@
 # AI Change Reviewer
 
-个人本地使用的 GoLand 插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
+个人本地使用的 IntelliJ 平台插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前版本：**0.8.0**（浮动审阅条、行尾操作、词级高亮）。目前只保证 Windows 上的 GoLand。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器给新增和修改的行加很淡的底色，并只在改过的词上加深；删除的基线文本仍是红色只读 inlay（不写进 Document）。光标或指针所在的 hunk 在第一行行尾放 Accept / Reject，其它 hunk 只留槽标记。编辑器底部中央是浮动胶囊（`2 of 5`、Accept file、Reject file、上下切换），不再占一整行通知条。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口按文件卡片列出变更。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。一轮里没有新文件时，气球写 `Codex finished · no new changes`。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
+当前版本：**0.8.0**（浮动审阅条、行尾操作、词级高亮）。目标 IDE 是 **2026.3**（build `263`）的 GoLand、PyCharm 和 RustRover。目前只保证 Windows。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器给新增和修改的行加很淡的底色，并只在改过的词上加深；删除的基线文本仍是红色只读 inlay（不写进 Document）。光标或指针所在的 hunk 在第一行行尾放 Accept / Reject，其它 hunk 只留槽标记。编辑器底部中央是浮动胶囊（`2 of 5`、Accept file、Reject file、上下切换），不再占一整行通知条。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口按文件卡片列出变更。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。一轮里没有新文件时，气球写 `Codex finished · no new changes`。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
 
 - 插件 id：`dev.local.aichangereviewer`
-- 目标 IDE：GoLand 2026.2.3（build `262`，`since-build` `262`，`until-build` `262.*`）
-- 构建：Gradle 9.8.1、Kotlin 2.4.21、IntelliJ Platform Gradle Plugin 2.19.0、Java 25
+- 目标 IDE：GoLand、PyCharm、RustRover 2026.3（`since-build` `263`，`until-build` `263.*`）。不覆盖 2026.2。
+- 构建：Gradle 9.8.1、Kotlin 2.4.21、IntelliJ Platform Gradle Plugin 2.20.0、Java 25
 
 ## 环境要求
 
-- **JDK 25**。编译、测试和沙箱 IDE 都按 IntelliJ Platform 2026.2 的字节码级别（Java 25）进行。
+- **JDK 25**。编译、测试和沙箱 IDE 都按 IntelliJ Platform 2026.3 的字节码级别（Java 25）进行。
 - Gradle Wrapper 已提交。本机若只有 JDK 21，Gradle 进程可以先在 JDK 21 上启动，Foojay toolchain resolver 会再下载 JDK 25 供编译和测试使用。建议直接安装 JDK 25，并把 `JAVA_HOME` 指到它。
-- 网络需要能访问 Gradle Plugin Portal、Maven Central，以及 JetBrains IDE / 依赖仓库（首次构建会下载 GoLand 2026.2.3 与测试框架）。
+- 网络需要能访问 Gradle Plugin Portal、Maven Central，以及 JetBrains IDE / 依赖仓库（首次构建会下载 GoLand 2026.3 与测试框架。`verifyPlugin` 还会下载 PyCharm 和 RustRover 的 2026.3 发行包）。
 
 ## 常用命令
 
@@ -63,7 +63,7 @@
 ./gradlew runIde
 ```
 
-Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解析到的是 Linux 安装包；打出来的插件 zip 不含本机原生库，可以装到 Windows 上的 GoLand。
+Gradle 会准备一个带本插件的 GoLand 2026.3 沙箱并启动它。Linux 上解析到的是 Linux 安装包；打出来的插件 zip 不含本机原生库，可以装到 Windows 上的 GoLand、PyCharm 或 RustRover 2026.3。
 
 打开项目后：
 
@@ -97,7 +97,7 @@ Gradle 会准备一个带本插件的 GoLand 沙箱并启动它。Linux 上解�
 
 重新绑定：打开 **Settings | Keymap**，搜索 `AI Change Reviewer`，在对应动作上添加或改掉快捷键。
 
-默认只注册在 keymap `$default` 上。GoLand 2026.2.3 和 IntelliJ IDEA 2026.2.3 都没有单独的 `Windows.xml`。Windows 上使用的默认键位就是 `$default`（界面里的名称是 Windows）。下面的冲突检查覆盖了这两份 IDE 的 `keymaps/$default.xml`，以及各插件注册到 keymap `$default` 的快捷键。
+默认只注册在 keymap `$default` 上。GoLand 2026.2.3 和 IntelliJ IDEA 2026.2.3 都没有单独的 `Windows.xml`。Windows 上使用的默认键位就是 `$default`（界面里的名称是 Windows）。下面的冲突检查覆盖了这两份 IDE 的 `keymaps/$default.xml`，以及各插件注册到 keymap `$default` 的快捷键。快捷键本身没有改。这份冲突检查是在 2026.2.3 上做的，没有在 2026.3 上重跑。
 
 | 动作 | Action id | 默认快捷键 |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 
 ### 仅用于界面预览的免费沙箱
 
-`runIde` 仍然启动 GoLand 2026.2.3。那是安装目标和 `verifyPlugin` 的检查对象，GoLand 会要求许可证。
+`runIde` 启动 GoLand 2026.3。编译和单元测试用这份 GoLand；`verifyPlugin` 再按 GoLand、PyCharm、RustRover 的 2026.3 发行包做二进制兼容检查。GoLand 会要求许可证。
 
 2025.3（build 253）起，JetBrains 不再单独发布 IntelliJ IDEA Community。同一 build 线里不需要许可证的 IDE 是统一发行的 IntelliJ IDEA。`intellijPlatformTesting.runIde` 注册了预览任务，只改沙箱，不改主依赖：
 
@@ -141,9 +141,9 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 ./gradlew runIdePreview
 ```
 
-它使用 `IntelliJPlatformType.IntellijIdea`、版本 `2026.2.3`（本环境解析为 IntelliJ IDEA 2026.2.3，build `IU-262.10968.63`）。官方说明里，统一发行版的核心功能免费，不需要授权或激活。本仓库在本机启动后核对过：没有许可证对话框，也没有登录；日志为 `Trial was not started, skipping paid plugins loading`，Tools 菜单和工具窗口可以操作。
+它使用 `IntelliJPlatformType.IntellijIdea`、版本 `2026.3`。官方说明里，统一发行版的核心功能免费，不需要授权或激活。上一次在本机启动并核对「没有许可证对话框」是 IntelliJ IDEA 2026.2.3（build `IU-262.10968.63`），这次没有在 2026.3 上重跑 `runIdePreview`。
 
-`test`、`buildPlugin`、`verifyPlugin` 仍针对 GoLand `GO-262.10968.67`。
+`test` 和 `buildPlugin` 针对构建脚本里的 GoLand 2026.3。`verifyPlugin` 针对 GoLand、PyCharm、RustRover 的 2026.3 发行包。
 
 ### 调试
 
@@ -172,7 +172,7 @@ zip 位于 `build/distributions/`，当前文件名是 `ai-change-reviewer-0.5.0
 ./gradlew verifyPlugin
 ```
 
-`verifyPlugin` 会下载 Plugin Verifier，并按兼容范围检查插件。本插件只给本机安装，不需要签名，也不要执行 `publishPlugin`。
+`verifyPlugin` 会下载 Plugin Verifier，并检查 GoLand、PyCharm、RustRover 的 2026.3 发行包。任务使用插件的默认失败级别（兼容性问题、内部 API、override-only API）。本插件只给本机安装，不需要签名，也不要执行 `publishPlugin`。
 
 ## 外部回合（M4）
 
@@ -249,14 +249,16 @@ Windows 上脚本默认在 `%LOCALAPPDATA%\JetBrains` 和 `%USERPROFILE%\.cache\
 
 本环境没有 Windows，也没有 WSL，所以这两条路径只做了 Kotlin 路径转换测试，以及脚本静态检查。装到你自己的机器之后，按文末报告里的步骤再跑一遍。
 
-## 在 Windows 的 GoLand 中安装
+## 在 Windows 的 2026.3 IDE 中安装
 
-1. 确认 GoLand 版本为 **2026.2.3**（build **262.10968.67**）。`until-build` 为 `262.*`，其他大版本装不上。
+可以装到 **GoLand**、**PyCharm** 或 **RustRover** 的 **2026.3**（build `263.*`）。`since-build` 为 `263`，`until-build` 为 `263.*`，2026.2 和 2026.4 都装不上。
+
+1. 确认 IDE 是上述三个产品之一的 2026.3。
 2. 把 `build/distributions` 里的 zip 拷到 Windows（保持 zip，不要解压）。
 3. 打开 **Settings | Plugins**（设置 → 插件）。
 4. 点击插件页齿轮图标，选择 **Install Plugin from Disk...**（从磁盘安装插件）。
 5. 选中该 zip，确认安装。
-6. 按提示重启 GoLand。
+6. 按提示重启 IDE。
 7. 打开任意项目，从右侧工具窗口或 **Tools | AI Change Reviewer** 使用 Start capture / Stop capture。
 
 未签名的本地插件在安装时可能出现确认提示，这是预期情况。
@@ -272,7 +274,7 @@ Windows 上脚本默认在 `%LOCALAPPDATA%\JetBrains` 和 `%USERPROFILE%\.cache\
 
 ## Windows 手工验证
 
-下面的步骤在 GoLand **2026.2.3**（build **262.10968.67**）上做。插件 zip 用 `./gradlew buildPlugin` 生成，在 `build/distributions/ai-change-reviewer-0.8.0.zip`。不要解压。
+下面的步骤原先在 GoLand **2026.2.3**（build **262.10968.67**）上做过。插件现在的安装范围是 2026.3，这套手工步骤还没有在 2026.3 的 GoLand、PyCharm 或 RustRover 上重跑。插件 zip 用 `./gradlew buildPlugin` 生成，在 `build/distributions/ai-change-reviewer-0.8.0.zip`。不要解压。
 
 1. **Settings | Plugins** → 齿轮 → **Install Plugin from Disk...**，选中该 zip，重启 GoLand。
 2. 打开一个本地 Go 项目。右侧 **AI Change Reviewer**，点 **Start**。
