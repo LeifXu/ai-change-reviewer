@@ -10,6 +10,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -244,10 +245,9 @@ class ReviewBalloons(private val project: Project) : Disposable {
             val first = PendingHunks.ordered(service.changes).firstOrNull() ?: return
             val file = SessionFiles.find(first.path) ?: return
             val line = first.hunk.startLine2.coerceAtLeast(0)
-            FileEditorManager.getInstance(project).openTextEditor(
-                OpenFileDescriptor(project, file, line, 0),
-                true,
-            )
+            val descriptor = OpenFileDescriptor(project, file, line, 0)
+            val request = FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(true)
+            FileEditorManager.getInstance(project).requestOpenTextEditor(descriptor, request)
         }
     }
 }

@@ -5,9 +5,11 @@ import com.intellij.openapi.editor.LogicalPosition
 import com.intellij.openapi.editor.ScrollType
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.ReviewSessionService
 import dev.local.aichangereviewer.session.SessionFiles
@@ -83,11 +85,47 @@ internal object ReviewNavigator {
 
     private fun reveal(project: Project, location: PendingLocation) {
         val file = SessionFiles.find(location.path) ?: return
+        val manager = FileEditorManager.getInstance(project)
+        val existing = focusExisting(manager, file)
+        if (existing != null) {
+            showHunk(project, existing, location)
+            return
+        }
         val line = location.hunk.startLine2.coerceAtLeast(0)
-        val opened = FileEditorManager.getInstance(project).openTextEditor(
-            OpenFileDescriptor(project, file, line, 0),
-            true,
-        ) ?: return
+        val descriptor = OpenFileDescriptor(project, file, line, 0)
+        val request = FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(true)
+        // openTextEditor blocks the EDT. The future finishes on the EDT; scroll once the editor is loaded.
+        manager.requestOpenTextEditor(descriptor, request).whenComplete { opened, error ->
+            if (error != null || opened == null || opened.isDisposed) {
+                return@whenComplete
+            }
+            manager.runWhenLoaded(opened) {
+                showHunk(project, opened, location)
+            }
+        }
+    }
+
+    /** Selects a text editor that is already open. Returns null when the file has no text editor yet. */
+    private fun focusExisting(manager: FileEditorManager, file: VirtualFile): Editor? {
+        val composite = manager.getComposite(file) ?: return null
+        val editors = composite.allEditors
+        val providers = composite.allProviders
+        for (index in editors.indices) {
+            val editor = editors[index]
+            if (editor is TextEditor && !editor.editor.isDisposed) {
+                providers.getOrNull(index)?.editorTypeId?.let { id ->
+                    manager.setSelectedEditor(file, id)
+                }
+                return editor.editor
+            }
+        }
+        return null
+    }
+
+    private fun showHunk(project: Project, opened: Editor, location: PendingLocation) {
+        if (opened.isDisposed) {
+            return
+        }
         val offset = location.hunk.startOffset2.coerceIn(0, opened.document.textLength)
         opened.caretModel.moveToOffset(offset)
         val landed = opened.offsetToLogicalPosition(offset)

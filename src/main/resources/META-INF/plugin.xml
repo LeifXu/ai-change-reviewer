@@ -19,7 +19,7 @@
         <p>0.1.0 — Runnable plugin shell: capture session state, tool window, and tests.</p>
     ]]></change-notes>
 
-    <idea-version since-build="262" until-build="262.*"/>
+    <idea-version since-build="263" until-build="263.*"/>
 
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.vcs</depends>

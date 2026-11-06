@@ -19,6 +19,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import java.util.function.BooleanSupplier
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.editor.DeletedLinesRenderer
 import dev.local.aichangereviewer.editor.EditorReviewHost
@@ -365,14 +366,14 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals("1/3", ReviewNavigator.progressLabel(project))
         val toSecondHunk = ReviewNavigator.next(project)
         assertNotNull(toSecondHunk)
-        dispatch()
+        settleNavigation { ReviewNavigator.progressLabel(project) == "2/3" }
         assertTrue(toSecondHunk!!.path.endsWith("/nav-a.txt"))
         assertTrue(toSecondHunk.hunk.currentText.contains("BETA"))
         assertEquals("2/3", ReviewNavigator.progressLabel(project))
 
         val toOtherFile = ReviewNavigator.next(project)
         assertNotNull(toOtherFile)
-        dispatch()
+        settleNavigation { ReviewNavigator.progressLabel(project) == "3/3" }
         assertTrue(toOtherFile!!.path.endsWith("/nav-b.txt"))
         assertEquals(HunkKind.ADDED, toOtherFile.hunk.kind)
         val selected = FileEditorManager.getInstance(project).selectedEditor
@@ -390,10 +391,12 @@ class EditorReviewTest : BasePlatformTestCase() {
         val wrapped = ReviewNavigator.next(project)
         assertNotNull(wrapped)
         assertTrue(wrapped!!.path.endsWith("/nav-a.txt"))
+        settleNavigation { ReviewNavigator.progressLabel(project) == "1/3" }
         assertEquals("1/3", ReviewNavigator.progressLabel(project))
         val back = ReviewNavigator.previous(project)
         assertNotNull(back)
         assertTrue(back!!.path.endsWith("/nav-b.txt"))
+        settleNavigation { ReviewNavigator.progressLabel(project) == "3/3" }
         assertEquals("3/3", ReviewNavigator.progressLabel(project))
     }
 
@@ -605,6 +608,15 @@ class EditorReviewTest : BasePlatformTestCase() {
 
     private fun dispatch() {
         PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+    }
+
+    /**
+     * A file that is not open yet is shown by requestOpenTextEditor, which posts
+     * a coroutine. Pump until [ready] or the timeout, including when earlier tests
+     * left events in the queue.
+     */
+    private fun settleNavigation(ready: () -> Boolean) {
+        PlatformTestUtil.waitWithEventsDispatching("navigation", BooleanSupplier { ready() }, 15)
     }
 
     private fun file(path: String, text: String): VirtualFile {
