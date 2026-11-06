@@ -15,11 +15,13 @@ import com.intellij.openapi.editor.event.EditorMouseMotionListener
 import com.intellij.openapi.editor.impl.EditorImpl
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
+import com.intellij.ui.EditorNotifications
 import com.intellij.openapi.util.Disposer
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.CaptureStateListener
 import dev.local.aichangereviewer.session.ReviewSessionService
 import dev.local.aichangereviewer.session.SessionListener
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -32,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Service(Service.Level.PROJECT)
 class EditorReviewHost(private val project: Project) : Disposable {
     private val refreshGeneration = AtomicInteger()
+    private val notifying = AtomicBoolean()
 
     private val factoryListener = object : EditorFactoryListener {
         override fun editorCreated(event: EditorFactoryEvent) {
@@ -170,13 +173,25 @@ class EditorReviewHost(private val project: Project) : Disposable {
         } else {
             null
         }
-        ReviewToolbarHost.sync(project, editor, this)
         if (change == null) {
             drop(editor)
+            notifyBanner(editor)
             return
         }
         val decorations = decorationsFor(editor)
         decorations.apply(change)
+        notifyBanner(editor)
+    }
+
+    private fun notifyBanner(editor: Editor) {
+        if (!notifying.compareAndSet(false, true)) {
+            return
+        }
+        try {
+            editor.virtualFile?.let { EditorNotifications.getInstance(project).updateNotifications(it) }
+        } finally {
+            notifying.set(false)
+        }
     }
 
     private fun decorationsFor(editor: Editor): EditorDecorations {
@@ -192,7 +207,6 @@ class EditorReviewHost(private val project: Project) : Disposable {
     }
 
     private fun drop(editor: Editor) {
-        ReviewToolbarHost.hide(editor)
         val existing = editor.getUserData(DECORATIONS) ?: return
         editor.putUserData(DECORATIONS, null)
         if (!existing.disposed) {

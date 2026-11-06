@@ -216,9 +216,9 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             val block = nameMetrics.height + if (directory.isEmpty()) 0 else pathMetrics.height + gap
             var baseline = (height - block) / 2 + nameMetrics.ascent
             val reserve = when {
-                hoverRow && actionsOn -> RowChrome.reserve(includeDiff = true)
+                actionsOn -> RowChrome.reserve(includeDiff = true) + JBUI.scale(72)
                 note.isNotEmpty() -> JBUI.scale(150)
-                else -> JBUI.scale(40)
+                else -> JBUI.scale(72)
             }
             val textLimit = (width - textX - reserve).coerceAtLeast(JBUI.scale(24))
             canvas.font = nameFont
@@ -236,12 +236,17 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
                 canvas.color = ReviewColors.mutedText
                 canvas.drawString(clipText(pathMetrics, directory, textLimit), textX, baseline)
             }
-            if (hoverRow && actionsOn) {
-                paintRowActions(canvas, RowChrome.boxes(width, height, includeDiff = true))
+            if (actionsOn) {
+                val boxes = RowChrome.boxes(width, height, includeDiff = true)
+                paintRowActions(canvas, boxes)
+                if (stat.isNotEmpty()) {
+                    val right = boxes.minOf { it.x } - JBUI.scale(8)
+                    paintDiffStat(canvas, right, height, stat)
+                }
             } else if (note.isNotEmpty()) {
                 drawBadge(canvas, width, height, note)
             } else if (stat.isNotEmpty()) {
-                paintDiffStat(canvas, width, height, stat)
+                paintDiffStat(canvas, width - JBUI.scale(ReviewTheme.SPACE_MD), height, stat)
             } else if (pendingCount > 0) {
                 drawBadge(canvas, width, height, pendingCount.toString())
             }
@@ -678,7 +683,7 @@ private fun paintKindBadge(canvas: Graphics2D, x: Int, baseline: Int, letter: St
     canvas.drawString(letter, x + padX, y + (badgeH - metrics.height) / 2 + metrics.ascent)
 }
 
-private fun paintDiffStat(canvas: Graphics2D, cellWidth: Int, cellHeight: Int, stat: String) {
+private fun paintDiffStat(canvas: Graphics2D, rightEdge: Int, cellHeight: Int, stat: String) {
     val parts = stat.split(' ').filter { it.isNotEmpty() }
     if (parts.isEmpty()) {
         return
@@ -687,7 +692,7 @@ private fun paintDiffStat(canvas: Graphics2D, cellWidth: Int, cellHeight: Int, s
     val metrics = canvas.fontMetrics
     val gap = JBUI.scale(ReviewTheme.SPACE_SM)
     val total = parts.sumOf { metrics.stringWidth(it) } + gap * (parts.size - 1)
-    var x = cellWidth - total - JBUI.scale(ReviewTheme.SPACE_MD)
+    var x = rightEdge - total
     val y = (cellHeight - metrics.height) / 2 + metrics.ascent
     for (part in parts) {
         canvas.color = if (part.startsWith("+")) ReviewColors.kindAdded else ReviewColors.kindDeleted

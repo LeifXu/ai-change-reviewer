@@ -5,7 +5,7 @@
     <vendor>Local</vendor>
     <description><![CDATA[
         <p>Personal, locally installed tool window for reviewing file changes made by external AI tools.</p>
-        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors tint added and modified lines and highlight changed words. Deleted baseline text stays on a soft red background. The hunk under the caret shows Accept and Reject at the end of its first line. A floating capsule at the bottom of the editor accepts or rejects the file and moves between hunks. Alt+Page Down and Alt+Page Up move between pending hunks across files. Alt+Shift+Y accepts the change at the caret and Alt+Shift+N rejects it. Every review operation is an action under AI Change Reviewer and can be bound in Settings | Keymap. The tool window lists every changed file. A loopback HTTP entry records an external agent turn for the open project. It does not call any AI model and it does not edit Codex config.</p>
+        <p>Start capture begins a session and records a baseline the first time each file changes, so edits that already existed are not treated as session changes. While capturing, open editors tint added and modified lines and highlight changed words. Deleted baseline text stays on a soft red background. Every pending hunk has a compact Accept, Reject, and previous/next toolbar above its first line. Alt+Page Down and Alt+Page Up move between pending hunks across files. Alt+Shift+Y accepts the change at the caret and Alt+Shift+N rejects it. File accept, file reject, and navigation also live in the AI Change Reviewer tool window. Every review operation is an action under AI Change Reviewer and can be bound in Settings | Keymap. A loopback HTTP entry records an external agent turn for the open project. It does not call any AI model and it does not edit Codex config.</p>
     ]]></description>
     <change-notes><![CDATA[
         <p>0.8.0 — Review chrome. A floating capsule replaces the editor banner. The hunk under the caret shows Accept and Reject at the end of its first line, without pushing the code down. Other hunks keep a gutter mark. Modified lines use a light tint plus word highlights. The tool window is a review panel with file cards, a thin progress bar, and an empty state.</p>
@@ -35,6 +35,7 @@
                     icon="/icons/toolWindow.svg"
                     factoryClass="dev.local.aichangereviewer.toolwindow.ReviewToolWindowFactory"/>
         <notificationGroup id="AI Change Reviewer" displayType="BALLOON" isLogByDefault="true"/>
+        <editorNotificationProvider implementation="dev.local.aichangereviewer.editor.ReviewNavigationBanner"/>
         <postStartupActivity implementation="dev.local.aichangereviewer.editor.EditorReviewStartup"/>
         <postStartupActivity implementation="dev.local.aichangereviewer.external.ExternalReviewStartup"/>
         <httpRequestHandler implementation="dev.local.aichangereviewer.external.TurnNotifyHttpService"/>

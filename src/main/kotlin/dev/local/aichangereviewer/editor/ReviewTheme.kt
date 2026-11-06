@@ -19,8 +19,8 @@ internal object ReviewTheme {
     const val SPACE_LG: Int = 16
 
     /** Line tint is a hint. Word spans use a stronger alpha of the same hue. */
-    const val LINE_TINT: Float = 0.22f
-    const val WORD_TINT: Float = 0.5f
+    const val LINE_TINT: Float = 0.10f
+    const val WORD_TINT: Float = 0.28f
     const val SURFACE_ALPHA: Float = 0.92f
     const val ENTER_SLIDE_PX: Int = 6
     const val GUTTER_PX: Int = 3

@@ -10,7 +10,6 @@ import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.Project
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
-import javax.swing.SwingUtilities
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import java.awt.AlphaComposite
 import java.awt.Cursor
@@ -22,6 +21,8 @@ import java.awt.Rectangle
 import java.awt.RenderingHints
 
 internal enum class HunkControl {
+    PREVIOUS,
+    NEXT,
     ACCEPT,
     REJECT,
     DIFF,
@@ -210,7 +211,12 @@ internal class ReviewControlsRenderer(
         val pad = JBUI.scale(6)
         for ((control, label) in LABELS) {
             val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
-            val width = maxOf(JBUI.scale(44), metrics.stringWidth(shown) + pad * 2)
+            val min = if (control == HunkControl.PREVIOUS || control == HunkControl.NEXT) {
+                JBUI.scale(22)
+            } else {
+                JBUI.scale(44)
+            }
+            val width = maxOf(min, metrics.stringWidth(shown) + pad * 2)
             boxes.add(ControlBox(control, x, width))
             x += width + JBUI.scale(GAP)
         }
@@ -223,33 +229,14 @@ internal class ReviewControlsRenderer(
      */
     private fun acceptLabel(): String = "Accept"
 
-    /**
-     * True when an overlay is painting this cluster on the overflow row.
-     * The inlay then draws nothing, so the two copies do not stack.
-     */
-    var paintedByOverlay: Boolean = false
-
-    /**
-     * True when the cluster fits after the code. When false the pills move to
-     * the block row under the hunk and this inlay stays a single pixel wide.
-     */
-    var inline: Boolean = true
-
-    /** Kept at 0. Pills are never shifted back over the glyphs. */
-    var paintShift: Int = 0
-
-    /**
-     * The editor clamped the after-line-end inlay back onto the glyphs.
-     * Stay on the overflow row until the viewport has real spare room.
-     */
-    var forceOverflow: Boolean = false
-
     fun controlAt(editor: Editor, relativeX: Int): HunkControl? {
         return layout(editor).firstOrNull { relativeX >= it.x && relativeX < it.x + it.width }?.control
     }
 
     fun tooltip(control: HunkControl): String {
         val label = when (control) {
+            HunkControl.PREVIOUS -> "Previous change"
+            HunkControl.NEXT -> "Next change"
             HunkControl.ACCEPT -> "Accept"
             HunkControl.REJECT -> "Reject"
             HunkControl.DIFF -> "Show diff"
@@ -260,6 +247,8 @@ internal class ReviewControlsRenderer(
 
     fun perform(project: Project, control: HunkControl) {
         when (control) {
+            HunkControl.PREVIOUS -> ReviewOperations.previous(project)
+            HunkControl.NEXT -> ReviewOperations.next(project)
             HunkControl.ACCEPT -> ReviewOperations.acceptHunk(project, path, hunkId)
             HunkControl.REJECT -> ReviewOperations.rejectHunk(project, path, hunkId)
             HunkControl.DIFF -> ReviewOperations.showDiff(project, path)
@@ -267,22 +256,11 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        if (!inline) {
-            return InlayPaint.SCROLL_NEUTRAL
-        }
-        val editor = inlay.editor
-        val width = ClusterPlacement.clusterWidth(layout(editor))
-        val lineX = editor.visualPositionToXY(
-            editor.offsetToVisualPosition(inlay.offset, true, false),
-        ).x
-        if (!ClusterPlacement.fits(lineX, width, ClusterPlacement.usableRight(editor))) {
-            return InlayPaint.SCROLL_NEUTRAL
-        }
-        return width
+        return ClusterPlacement.clusterWidth(layout(inlay.editor)).coerceAtLeast(1)
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
-        return inlay.editor.lineHeight.coerceAtLeast(1)
+        return JBUI.scale(22)
     }
 
     override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
@@ -296,28 +274,11 @@ internal class ReviewControlsRenderer(
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
             }
             canvas.font = buttonFont(editor)
+            if (reveal < 0.04f) {
+                return
+            }
             val pillHeight = JBUI.scale(18).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
-            paintShift = 0
-            if (!inline || reveal < 0.04f || paintedByOverlay) {
-                return
-            }
-            val caretX = editor.visualPositionToXY(
-                editor.offsetToVisualPosition(inlay.offset, true, false),
-            ).x
-            val boxes = layout(editor)
-            val clusterWidth = ClusterPlacement.clusterWidth(boxes)
-            val usableRight = ClusterPlacement.usableRight(editor)
-            val spills = targetRegion.x < caretX - 1 ||
-                (usableRight > 0 && !ClusterPlacement.fits(targetRegion.x, clusterWidth, usableRight))
-            if (spills) {
-                if (!forceOverflow) {
-                    forceOverflow = true
-                    val host = editor
-                    SwingUtilities.invokeLater { HunkClusterHost.reflow(host) }
-                }
-                return
-            }
             paintChips(editor, canvas, targetRegion.x, y, pillHeight)
         } finally {
             canvas.dispose()
@@ -355,6 +316,8 @@ internal class ReviewControlsRenderer(
         internal const val CHIP_ARC: Int = 4
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         val LABELS: List<Pair<HunkControl, String>> = listOf(
+            HunkControl.PREVIOUS to "\u2191",
+            HunkControl.NEXT to "\u2193",
             HunkControl.ACCEPT to "Accept",
             HunkControl.REJECT to "Reject",
         )
@@ -366,6 +329,8 @@ internal class ReviewControlsRenderer(
 
         fun actionId(control: HunkControl): String {
             return when (control) {
+                HunkControl.PREVIOUS -> ReviewActionIds.PREVIOUS_CHANGE
+                HunkControl.NEXT -> ReviewActionIds.NEXT_CHANGE
                 HunkControl.ACCEPT -> ReviewActionIds.ACCEPT_CHANGE_AT_CARET
                 HunkControl.REJECT -> ReviewActionIds.REJECT_CHANGE_AT_CARET
                 HunkControl.DIFF -> ReviewActionIds.SHOW_DIFF_AT_CARET
@@ -456,58 +421,6 @@ internal object ClusterPlacement {
     fun clusterWidth(boxes: List<ControlBox>, trailingGap: Int = JBUI.scale(ReviewControlsRenderer.GAP)): Int {
         val last = boxes.lastOrNull() ?: return 0
         return last.x + last.width + trailingGap
-    }
-}
-
-/**
- * Empty block row under a hunk whose line-end cluster does not fit.
- *
- * Accept and Reject are painted on this row, right-aligned inside the visible
- * editor, so both pills stay on screen. Width stays neutral so the editor
- * does not grow a horizontal scrollbar.
- */
-internal class OverflowControlsRow(
-    private val renderer: ReviewControlsRenderer,
-) : EditorCustomElementRenderer {
-    override fun calcWidthInPixels(inlay: Inlay<*>): Int = InlayPaint.SCROLL_NEUTRAL
-
-    override fun calcHeightInPixels(inlay: Inlay<*>): Int {
-        return inlay.editor.lineHeight.coerceAtLeast(JBUI.scale(22))
-    }
-
-    /** Left edge of the cluster inside [region], in the same coordinates. */
-    fun clusterOrigin(editor: Editor, region: Rectangle): Int {
-        val boxes = renderer.layout(editor)
-        val painted = boxes.lastOrNull()?.let { it.x + it.width } ?: return region.x
-        val pad = JBUI.scale(8)
-        val span = InlayPaint.visibleSpan(editor, region)
-        val bar = (editor as? EditorEx)?.scrollPane?.verticalScrollBar
-        val scrollbar = if (bar != null && bar.isVisible) bar.width else 0
-        val right = region.x + span - scrollbar.coerceAtLeast(0)
-        return (right - pad - painted).coerceAtLeast(region.x + pad)
-    }
-
-    override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
-        if (!renderer.expanded || renderer.reveal < 0.04f) {
-            return
-        }
-        val editor = inlay.editor
-        val canvas = graphics.create() as Graphics2D
-        try {
-            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-            val shown = renderer.reveal.coerceIn(0f, 1f)
-            if (shown < 0.999f) {
-                canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
-            }
-            canvas.font = ReviewControlsRenderer.buttonFont(editor)
-            val pillHeight = JBUI.scale(18).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
-            val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
-            val origin = clusterOrigin(editor, targetRegion)
-            renderer.paintChips(editor, canvas, origin, y, pillHeight)
-        } finally {
-            canvas.dispose()
-        }
     }
 }
 

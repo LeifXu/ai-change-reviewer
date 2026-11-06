@@ -80,6 +80,10 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val hunkIds = ArrayList<String>()
     private val accordionModel = DefaultListModel<AccordionRow>()
     private val accordion = JBList(accordionModel)
+    private val previousButton = PillButton("Previous", emphasized = false)
+    private val nextButton = PillButton("Next", emphasized = false)
+    private val acceptFileButton = PillButton("Accept file", emphasized = true)
+    private val rejectFileButton = PillButton("Reject file", emphasized = false)
     private val acceptSessionButton = PillButton("Accept all", emphasized = true)
     private val rejectSessionButton = PillButton("Reject all", emphasized = false)
     private val moreButton = PillButton("···", emphasized = false)
@@ -182,23 +186,39 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         turnsLabel.alignmentX = LEFT_ALIGNMENT
         val header = HeaderCard()
         header.add(headerBody, BorderLayout.CENTER)
+        header.add(reviewActionPanel, BorderLayout.SOUTH)
 
         center.isOpaque = false
         center.add(scroll(accordion), BorderLayout.CENTER)
 
         reviewActionPanel.isOpaque = false
         reviewActionPanel.border = JBUI.Borders.empty(8, 4, 2, 4)
+        reviewActionPanel.add(previousButton)
+        reviewActionPanel.add(nextButton)
+        reviewActionPanel.add(acceptFileButton)
+        reviewActionPanel.add(rejectFileButton)
         reviewActionPanel.add(acceptSessionButton)
         reviewActionPanel.add(rejectSessionButton)
         reviewActionPanel.add(moreButton)
         moreButton.toolTipText = "More actions"
+        previousButton.toolTipText = "Previous change (Alt+Page Up)"
+        nextButton.toolTipText = "Next change (Alt+Page Down)"
+        previousButton.addActionListener { dev.local.aichangereviewer.editor.ReviewOperations.previous(project) }
+        nextButton.addActionListener { dev.local.aichangereviewer.editor.ReviewOperations.next(project) }
+        acceptFileButton.addActionListener {
+            val path = selectedOrFirstPath() ?: return@addActionListener
+            service().acceptFile(path)
+        }
+        rejectFileButton.addActionListener {
+            val path = selectedOrFirstPath() ?: return@addActionListener
+            service().rejectFile(path)
+        }
         acceptSessionButton.addActionListener { service().acceptSession() }
         rejectSessionButton.addActionListener { service().rejectSession() }
         moreButton.addActionListener { showOverflow() }
 
         add(header, BorderLayout.NORTH)
         add(center, BorderLayout.CENTER)
-        add(reviewActionPanel, BorderLayout.SOUTH)
         project.service<EditorReviewHost>()
 
         accordion.addListSelectionListener { event ->
@@ -280,6 +300,11 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             else -> hunk.startLine2
         }
         OpenFileDescriptor(project, file, line.coerceAtLeast(0), 0).navigate(true)
+    }
+
+    private fun selectedOrFirstPath(): String? {
+        selectedChange()?.path?.let { return it }
+        return snapshot.changes.firstOrNull { it.hunks.isNotEmpty() }?.path
     }
 
     private fun selectedChange(): FileChange? {
@@ -488,33 +513,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         return "$label  SKIPPED  ${skipped.reason}"
     }
 
-    private fun diffStat(change: FileChange): String {
-        var added = 0
-        var removed = 0
-        for (hunk in change.hunks) {
-            val plus = visualLineCount(hunk.currentText)
-            val minus = visualLineCount(hunk.baselineText)
-            when (hunk.kind) {
-                HunkKind.ADDED -> added += plus
-                HunkKind.DELETED -> removed += minus
-                HunkKind.MODIFIED -> {
-                    added += plus
-                    removed += minus
-                }
-            }
-        }
-        return "+$added −$removed"
-    }
-
-    private fun visualLineCount(text: String): Int {
-        if (text.isEmpty()) {
-            return 0
-        }
-        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
-        val parts = normalized.split('\n')
-        val lines = if (parts.size > 1 && parts.last().isEmpty()) parts.dropLast(1) else parts
-        return lines.size
-    }
+    private fun diffStat(change: FileChange): String = change.pendingLineDeltaLabel()
 
     private fun miniDiff(hunk: ReviewHunk): String {
         return MiniDiff.format(hunk.kind, hunk.baselineText, hunk.currentText)
