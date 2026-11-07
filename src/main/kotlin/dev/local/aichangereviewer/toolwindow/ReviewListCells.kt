@@ -50,25 +50,22 @@ internal data class ActionBox(
 /** Geometry shared by the row renderer and the list's click listener. */
 internal object RowChrome {
     fun boxes(rowWidth: Int, rowHeight: Int, includeDiff: Boolean): List<ActionBox> {
-        val height = JBUI.scale(22)
-        val y = ((rowHeight - height) / 2).coerceAtLeast(JBUI.scale(2))
+        val size = JBUI.scale(20)
+        val y = ((rowHeight - size) / 2).coerceAtLeast(JBUI.scale(2))
         val gap = JBUI.scale(4)
         val margin = JBUI.scale(8)
-        val acceptW = JBUI.scale(62)
-        val rejectW = JBUI.scale(58)
-        val diffW = JBUI.scale(22)
         val boxes = ArrayList<ActionBox>(3)
         var right = rowWidth - margin
         if (includeDiff) {
-            right -= diffW
-            boxes.add(ActionBox(RowAction.DIFF, right, y, diffW, height))
+            right -= size
+            boxes.add(ActionBox(RowAction.DIFF, right, y, size, size))
             right -= gap
         }
-        right -= rejectW
-        boxes.add(ActionBox(RowAction.REJECT, right, y, rejectW, height))
+        right -= size
+        boxes.add(ActionBox(RowAction.REJECT, right, y, size, size))
         right -= gap
-        right -= acceptW
-        boxes.add(ActionBox(RowAction.ACCEPT, right, y, acceptW, height))
+        right -= size
+        boxes.add(ActionBox(RowAction.ACCEPT, right, y, size, size))
         return boxes
     }
 
@@ -179,7 +176,7 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
         selectedRow = selected
         dim = rowAlpha(list, index)
         background = UIUtil.getListBackground()
-        preferredSize = Dimension(JBUI.scale(240), JBUI.scale(52))
+        preferredSize = Dimension(JBUI.scale(240), JBUI.scale(40))
         return this
     }
 
@@ -216,7 +213,7 @@ internal class FileChangeRenderer(private val project: Project) : JPanel(), List
             val block = nameMetrics.height + if (directory.isEmpty()) 0 else pathMetrics.height + gap
             var baseline = (height - block) / 2 + nameMetrics.ascent
             val reserve = when {
-                actionsOn -> RowChrome.reserve(includeDiff = true) + JBUI.scale(72)
+                actionsOn -> RowChrome.reserve(includeDiff = true) + JBUI.scale(64)
                 note.isNotEmpty() -> JBUI.scale(150)
                 else -> JBUI.scale(72)
             }
@@ -384,7 +381,7 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
             val showPreview = previewText.isNotEmpty()
             var baseline = JBUI.scale(8) + nameMetrics.ascent
             val edgePad = JBUI.scale(16)
-            val titleReserve = if (hoverRow && actionsOn) JBUI.scale(56) else edgePad
+            val titleReserve = if (actionsOn) JBUI.scale(56) else edgePad
             val titleLimit = (width - textX - titleReserve).coerceAtLeast(JBUI.scale(24))
             val rowLeft = inset + JBUI.scale(8)
             val rowRight = width - inset - JBUI.scale(8)
@@ -395,7 +392,7 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
             canvas.drawString(clipText(nameMetrics, titleText, titleLimit), textX, baseline)
             if (showPreview) {
                 canvas.font = previewFont
-                val previewLines = previewText.split('\n').take(4)
+                val previewLines = previewText.split('\n').take(MiniDiff.MAX_LINES)
                 var lineY = baseline + nameMetrics.descent + JBUI.scale(4)
                 for (line in previewLines) {
                     val addedLine = line.startsWith("+")
@@ -418,7 +415,7 @@ internal class HunkRenderer : JPanel(), ListCellRenderer<String> {
                     lineY += rowH
                 }
             }
-            if (hoverRow && actionsOn) {
+            if (actionsOn) {
                 paintCornerActions(canvas, RowChrome.cornerBoxes(width))
             }
         } finally {
@@ -703,30 +700,18 @@ private fun paintDiffStat(canvas: Graphics2D, rightEdge: Int, cellHeight: Int, s
 
 private fun paintRowActions(canvas: Graphics2D, boxes: List<ActionBox>) {
     canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-    canvas.font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 1f)
-    val metrics = canvas.fontMetrics
-    for (box in boxes) {
-        val primary = box.action == RowAction.ACCEPT
-        canvas.color = if (primary) ReviewColors.acceptFill else ReviewColors.rejectFill
-        val arc = JBUI.scale(ReviewTheme.RADIUS_SM)
-        canvas.fillRoundRect(box.x, box.y, box.width, box.height, arc, arc)
-        canvas.color = ReviewColors.pillBorder
-        canvas.drawRoundRect(box.x, box.y, box.width - 1, box.height - 1, arc, arc)
-        if (box.action == RowAction.DIFF) {
-            canvas.color = ReviewColors.ghostText
-            canvas.stroke = BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-            val midX = box.x + box.width / 2
-            val midY = box.y + box.height / 2
-            canvas.drawLine(midX - JBUI.scale(4), midY - JBUI.scale(2), midX + JBUI.scale(3), midY - JBUI.scale(2))
-            canvas.drawLine(midX - JBUI.scale(3), midY + JBUI.scale(2), midX + JBUI.scale(4), midY + JBUI.scale(2))
-        } else {
-            val label = if (primary) "Accept" else "Reject"
-            canvas.color = if (primary) ReviewColors.acceptText else ReviewColors.rejectText
-            val textX = box.x + (box.width - metrics.stringWidth(label)) / 2
-            val textY = box.y + (box.height - metrics.height) / 2 + metrics.ascent
-            canvas.drawString(label, textX, textY)
-        }
+    val marks = boxes.filter { it.action != RowAction.DIFF }
+    val diff = boxes.filter { it.action == RowAction.DIFF }
+    paintCornerActions(canvas, marks)
+    for (box in diff) {
+        canvas.color = ReviewColors.badgeFill
+        canvas.fillRoundRect(box.x, box.y, box.width, box.height, box.height, box.height)
+        canvas.color = ReviewColors.ghostText
+        canvas.stroke = BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        val midX = box.x + box.width / 2
+        val midY = box.y + box.height / 2
+        canvas.drawLine(midX - JBUI.scale(4), midY - JBUI.scale(2), midX + JBUI.scale(3), midY - JBUI.scale(2))
+        canvas.drawLine(midX - JBUI.scale(3), midY + JBUI.scale(2), midX + JBUI.scale(4), midY + JBUI.scale(2))
     }
 }
 

@@ -69,12 +69,12 @@ Gradle 会准备一个带本插件的 GoLand 2026.3 沙箱并启动它。Linux �
 
 - 右侧工具窗口 **AI Change Reviewer**（也可从 View | Tool Windows 打开）
 - 主菜单 **Tools | AI Change Reviewer**（分组里是全部审阅动作，见下方快捷键）
-- 工具窗口标题卡是状态芯片（Idle / Capturing）、一个 Start 或 Stop 按钮，以及 `3 of 4 reviewed` 进度环。会话 id 在标题提示里。Tools 菜单里的动作同样可以在 Keymap 里绑定
+- 工具窗口标题是一行：状态芯片（Idle / Capturing）、`3 of 4 reviewed`，以及图标工具条（上一个、下一个、Accept all、Reject all、Start/Stop、更多）。会话 id 在标题提示里。Tools 菜单里的动作同样可以在 Keymap 里绑定
 - 窗口内仍保留 **Reviewed: x/y**（已审阅 / 总数，含已接受和已拒绝），供界面状态读取
-- 文件列表和 hunk 列表用分割条上下排列。文件行显示文件名、目录、M/A/D 颜色和 pending 数量。悬停文件行可接受、拒绝或看 diff；悬停 hunk 行可接受或拒绝。双击打开对应位置
-- 底部是主按钮 Accept all、次按钮 Reject all，以及溢出菜单（Open、Show diff、会话 id）。窄宽度会换行，按钮留在面板内部
+- 文件列表和 hunk 列表用分割条上下排列。文件行显示文件名、目录、`+N −M`，以及紧凑的接受、拒绝和 diff 图标。Hunk 行显示短预览和接受 / 拒绝图标。双击打开对应位置
+- 更多菜单里有 Accept file、Reject file、Show diff 和 Open。文件级接受和拒绝也可以直接点在文件行上
 - Open 用 `OpenFileDescriptor` 跳到该 hunk 所在行。Show diff 用平台的 `DiffManager.showDiff`，和编辑器里的 Show diff 是同一条路径
-- Hunk 由公开 API `ComparisonManager.compareLines` 计算，策略是 `ComparisonPolicy.DEFAULT`，空白和换行差异都保留。id 是类型加上前后文本的 SHA-256 前 16 位，再加这段文本在文件里的出现序号。两边至少隔着一行没改的内容时，别处的编辑不会改变 id，已经接受或拒绝的状态还在。紧挨着的改动会合成一个 hunk。两段完全相同的文本共用签名，去掉前面一段后，后面那段的序号会变
+- Hunk 由公开 API `ComparisonManager.compareLines` 计算，策略是 `ComparisonPolicy.DEFAULT`，空白差异保留。比较前会把 `\r\n`、单独的 `\r` 和文件开头的 BOM 归一成编辑器使用的 `\n`，所以只换行或只多一个 BOM 不会变成 hunk。末尾换行仍是差异。id 是类型加上前后文本的 SHA-256 前 16 位，再加这段文本在文件里的出现序号。两边至少隔着一行没改的内容时，别处的编辑不会改变 id，已经接受或拒绝的状态还在。紧挨着的改动会合成一个 hunk。两段完全相同的文本共用签名，去掉前面一段后，后面那段的序号会变
 - Accept 不写文件。Reject 只通过 Document 上的 `WriteCommandAction` 回退那一段，命令名为 “Reject AI change”，成功后调用 `FileDocumentManager.saveDocument`。撤销会把编辑器文本改回去，文件在磁盘上仍是拒绝后的内容，所以 Document 变为未保存。保存失败时通知原因，编辑器文本保持已拒绝的状态。编辑器条只在 Document 未保存时画圆点
 - 新建文件的 hunk 全部拒绝，且当前内容仍等于会话记下的创建文本时，在同一条 “Reject AI change” 命令里 `VirtualFile.delete`。编辑器标签会先关掉。不删除目录。平台的撤销栈不会把这次删除还原，恢复路径是 Local History。内容已经和创建文本不一致时（例如用户又改过）报冲突，不删除
 - 已删除文件只有在路径空闲时才会被恢复；路径上已经有文件则报冲突，不覆盖

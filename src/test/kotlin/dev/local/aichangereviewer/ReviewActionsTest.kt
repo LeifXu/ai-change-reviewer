@@ -226,9 +226,7 @@ class ReviewActionsTest : BasePlatformTestCase() {
         val editor = open(file)
         val panel = ReviewToolWindowPanel(project)
         disposeOnTearDown(panel)
-        val link = findButton(panel.reviewActions, "Accept file")
-        assertNotNull(link)
-        link!!.doClick()
+        panel.acceptListedFile(0)
         assertTrue(service.changes.none { it.path == file.path && it.hunks.isNotEmpty() })
         assertTrue(editor.document.text.contains("ALPHA"))
     }

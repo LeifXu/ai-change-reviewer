@@ -9,7 +9,7 @@ import dev.local.aichangereviewer.session.HunkKind
  * Extra lines collapse into a single "… n more" row so the card stays short.
  */
 internal object MiniDiff {
-    const val MAX_LINES: Int = 4
+    const val MAX_LINES: Int = 3
 
     fun format(kind: HunkKind, baseline: String, current: String): String {
         val removed = lines(baseline).map { tagged("-", it) }

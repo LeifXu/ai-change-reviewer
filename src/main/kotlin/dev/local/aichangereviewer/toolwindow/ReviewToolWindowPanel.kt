@@ -1,12 +1,20 @@
 package dev.local.aichangereviewer.toolwindow
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
+import dev.local.aichangereviewer.actions.ReviewActionIds
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
@@ -38,12 +46,9 @@ import java.awt.GridBagLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
-import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
+import javax.swing.Icon
 import javax.swing.JComponent
-import javax.swing.JMenuItem
-import javax.swing.JPopupMenu
 import javax.swing.ListSelectionModel
 import javax.swing.Timer
 import kotlin.math.abs
@@ -51,9 +56,9 @@ import kotlin.math.abs
 /**
  * Native tool-window body: capture state, changed files, and the hunks of the selected file.
  *
- * Per-hunk and per-file actions sit on the hovered row. The footer keeps one primary
- * Accept all, a secondary Reject all, and an overflow menu. Session ids stay on the
- * header tooltip. Opening a hunk uses [OpenFileDescriptor].
+ * The header is one row: status, reviewed count, and an icon toolbar. File accept and
+ * reject stay on each file row. Session ids stay on the header tooltip. Opening a hunk
+ * uses [OpenFileDescriptor].
  */
 class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWindowPanel>(BorderLayout()), Disposable {
 
@@ -67,7 +72,6 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val captureDot = CaptureDot()
     private val progressBar = ThinProgress()
     private val statusChip = StatusChip()
-    private val captureButton = PillButton("Start", emphasized = true)
     private var barValue = 0
     private var barTarget = 0
     private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
@@ -80,14 +84,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val hunkIds = ArrayList<String>()
     private val accordionModel = DefaultListModel<AccordionRow>()
     private val accordion = JBList(accordionModel)
-    private val previousButton = PillButton("Previous", emphasized = false)
-    private val nextButton = PillButton("Next", emphasized = false)
-    private val acceptFileButton = PillButton("Accept file", emphasized = true)
-    private val rejectFileButton = PillButton("Reject file", emphasized = false)
-    private val acceptSessionButton = PillButton("Accept all", emphasized = true)
-    private val rejectSessionButton = PillButton("Reject all", emphasized = false)
-    private val moreButton = PillButton("···", emphasized = false)
-    private val reviewActionPanel = JBPanel<JBPanel<*>>(WrapLayout())
+    private val headerGroup = DefaultActionGroup()
+    private val headerToolbar = ActionManager.getInstance().createActionToolbar(
+        ReviewActionIds.TOOLBAR_PLACE,
+        headerGroup,
+        true,
+    )
     private val fade = HashMap<String, Float>()
     private val fadeTarget = HashMap<String, Float>()
     private var snapshot = emptySnapshot()
@@ -123,7 +125,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         get() = hunkRowTexts.toList()
 
     internal val reviewActions: JComponent
-        get() = reviewActionPanel
+        get() = headerToolbar.component
 
     init {
         border = JBUI.Borders.empty(8, 8, 6, 8)
@@ -142,9 +144,24 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         captureDot.preferredSize = java.awt.Dimension(JBUI.scale(8), JBUI.scale(8))
         statusChip.add(captureDot)
         statusChip.add(captureStateLabel)
-        captureButton.addActionListener { toggleCapture() }
         visualProgress.foreground = ReviewColors.captionText
         visualProgress.font = dev.local.aichangereviewer.editor.ReviewTheme.semibold()
+        headerGroup.add(iconAction("Previous change", "Previous change (Alt+Page Up)", AllIcons.Actions.PreviousOccurence, { sessionPending() }) {
+            dev.local.aichangereviewer.editor.ReviewOperations.previous(project)
+        })
+        headerGroup.add(iconAction("Next change", "Next change (Alt+Page Down)", AllIcons.Actions.NextOccurence, { sessionPending() }) {
+            dev.local.aichangereviewer.editor.ReviewOperations.next(project)
+        })
+        headerGroup.add(iconAction("Accept all", "Accept all pending changes", AllIcons.Actions.Checked, { sessionPending() }) {
+            service().acceptSession()
+        })
+        headerGroup.add(iconAction("Reject all", "Reject all pending changes", AllIcons.Actions.Rollback, { sessionPending() }) {
+            service().rejectSession()
+        })
+        headerGroup.add(CaptureToggleAction())
+        headerGroup.add(MoreAction())
+        headerToolbar.targetComponent = this
+        headerToolbar.component.isOpaque = false
         val headerRow = JBPanel<JBPanel<*>>(GridBagLayout()).apply { isOpaque = false }
         val chipConstraints = GridBagConstraints().apply {
             gridx = 0
@@ -160,62 +177,21 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             anchor = GridBagConstraints.CENTER
             insets = JBUI.insetsRight(8)
         }
-        val stopConstraints = GridBagConstraints().apply {
+        val toolbarConstraints = GridBagConstraints().apply {
             gridx = 2
             gridy = 0
             anchor = GridBagConstraints.CENTER
         }
         headerRow.add(statusChip, chipConstraints)
         headerRow.add(visualProgress, progressConstraints)
-        headerRow.add(captureButton, stopConstraints)
-        turnsLabel.foreground = ReviewColors.mutedText
-        turnsLabel.font = dev.local.aichangereviewer.editor.ReviewTheme.meta()
-        turnsLabel.border = JBUI.Borders.emptyTop(2)
-        progressBar.alignmentX = LEFT_ALIGNMENT
-        val headerBody = JBPanel<JBPanel<*>>().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            isOpaque = false
-            add(headerRow)
-            add(Box.createVerticalStrut(JBUI.scale(4)))
-            add(progressBar)
-            add(turnsLabel)
-        }
-        headerRow.alignmentX = LEFT_ALIGNMENT
-        headerRow.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(32))
-        progressBar.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(6))
-        turnsLabel.alignmentX = LEFT_ALIGNMENT
+        headerRow.add(headerToolbar.component, toolbarConstraints)
+        progressBar.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(3))
         val header = HeaderCard()
-        header.add(headerBody, BorderLayout.CENTER)
-        header.add(reviewActionPanel, BorderLayout.SOUTH)
+        header.add(headerRow, BorderLayout.CENTER)
+        header.add(progressBar, BorderLayout.SOUTH)
 
         center.isOpaque = false
         center.add(scroll(accordion), BorderLayout.CENTER)
-
-        reviewActionPanel.isOpaque = false
-        reviewActionPanel.border = JBUI.Borders.empty(8, 4, 2, 4)
-        reviewActionPanel.add(previousButton)
-        reviewActionPanel.add(nextButton)
-        reviewActionPanel.add(acceptFileButton)
-        reviewActionPanel.add(rejectFileButton)
-        reviewActionPanel.add(acceptSessionButton)
-        reviewActionPanel.add(rejectSessionButton)
-        reviewActionPanel.add(moreButton)
-        moreButton.toolTipText = "More actions"
-        previousButton.toolTipText = "Previous change (Alt+Page Up)"
-        nextButton.toolTipText = "Next change (Alt+Page Down)"
-        previousButton.addActionListener { dev.local.aichangereviewer.editor.ReviewOperations.previous(project) }
-        nextButton.addActionListener { dev.local.aichangereviewer.editor.ReviewOperations.next(project) }
-        acceptFileButton.addActionListener {
-            val path = selectedOrFirstPath() ?: return@addActionListener
-            service().acceptFile(path)
-        }
-        rejectFileButton.addActionListener {
-            val path = selectedOrFirstPath() ?: return@addActionListener
-            service().rejectFile(path)
-        }
-        acceptSessionButton.addActionListener { service().acceptSession() }
-        rejectSessionButton.addActionListener { service().rejectSession() }
-        moreButton.addActionListener { showOverflow() }
 
         add(header, BorderLayout.NORTH)
         add(center, BorderLayout.CENTER)
@@ -341,12 +317,11 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             progressLabel.text = snapshot.progress.label()
             val turn = turnsLine(snapshot.sessionId)
             turnsLabel.text = turn
-            turnsLabel.isVisible = turn.isNotEmpty()
-            statusChip.toolTipText = sessionLabel.text
             val reviewed = snapshot.progress.reviewed
             val total = snapshot.progress.total
             visualProgress.text = if (total == 0) "0 reviewed" else "$reviewed of $total reviewed"
-            styleCapture(snapshot.state)
+            visualProgress.toolTipText = listOf(sessionLabel.text, turn).filter { it.isNotEmpty() }.joinToString(" · ")
+            statusChip.toolTipText = visualProgress.toolTipText
             captureDot.active = snapshot.state == CaptureState.CAPTURING
             val fraction = if (total == 0) 0f else reviewed.toFloat() / total.toFloat()
             barTarget = (fraction.coerceIn(0f, 1f) * 1000f).toInt()
@@ -380,7 +355,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 selectedHunkId = null
             }
             rebuildAccordion()
-            updateFooter()
+            headerToolbar.updateActionsAsync()
         } finally {
             rendering = false
         }
@@ -465,10 +440,10 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         accordion.repaint()
     }
 
-    private fun updateFooter() {
-        val sessionPending = snapshot.changes.any { it.hunks.isNotEmpty() }
-        acceptSessionButton.isEnabled = sessionPending
-        rejectSessionButton.isEnabled = sessionPending
+    private fun sessionPending(): Boolean = snapshot.changes.any { it.hunks.isNotEmpty() }
+
+    internal fun acceptListedFile(index: Int) {
+        performFile(index, RowAction.ACCEPT)
     }
 
     private fun fadeFor(hunk: ReviewHunk): Float {
@@ -526,16 +501,6 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         return change.displayLabel(project.basePath) + "  $hunks, $pending pending"
     }
 
-    private fun styleCapture(state: CaptureState) {
-        val capturing = state == CaptureState.CAPTURING
-        captureButton.text = if (capturing) "" else "Start"
-        captureButton.emphasized = !capturing
-        captureButton.quiet = capturing
-        captureButton.icon = IconLoader.getIcon(if (capturing) "/icons/stop.svg" else "/icons/start.svg", javaClass)
-        captureButton.toolTipText = if (capturing) "Stop capture" else "Start capture"
-        captureButton.accessibleContext.accessibleName = if (capturing) "Stop" else "Start"
-    }
-
     private fun renderEmpty(state: CaptureState, noChanges: Boolean) {
         val empty = accordion.emptyText
         empty.clear()
@@ -590,23 +555,69 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         list.isOpaque = true
     }
 
-    private fun showOverflow() {
-        val menu = JPopupMenu()
-        val diff = JMenuItem("Show diff")
-        diff.isEnabled = selectedChange() != null
-        diff.addActionListener { showSelectedDiff() }
-        menu.add(diff)
-        val open = JMenuItem("Open")
-        open.isEnabled = selectedHunk() != null && selectedChange()?.let { SessionFiles.find(it.path) != null } == true
-        open.addActionListener { openSelectedHunk() }
-        menu.add(open)
-        menu.addSeparator()
-        val id = snapshot.sessionId
-        val details = JMenuItem(if (id.isNullOrEmpty()) "No session" else "Session ${id.take(8)}")
-        details.isEnabled = false
-        details.toolTipText = sessionLabel.text
-        menu.add(details)
-        menu.show(moreButton, 0, moreButton.height)
+    private fun iconAction(
+        title: String,
+        description: String,
+        icon: Icon,
+        enabled: () -> Boolean,
+        perform: () -> Unit,
+    ): AnAction {
+        return object : AnAction(title, description, icon), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+
+            override fun update(event: AnActionEvent) {
+                event.presentation.isEnabled = enabled()
+            }
+
+            override fun actionPerformed(event: AnActionEvent) {
+                perform()
+            }
+        }
+    }
+
+    private inner class CaptureToggleAction :
+        AnAction("Start capture", "Start or stop capture", AllIcons.Actions.Execute),
+        DumbAware {
+        override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+
+        override fun update(event: AnActionEvent) {
+            val capturing = snapshot.state == CaptureState.CAPTURING
+            event.presentation.icon = if (capturing) AllIcons.Actions.Suspend else AllIcons.Actions.Execute
+            event.presentation.text = if (capturing) "Stop capture" else "Start capture"
+            event.presentation.description = event.presentation.text
+        }
+
+        override fun actionPerformed(event: AnActionEvent) {
+            toggleCapture()
+        }
+    }
+
+    private inner class MoreAction :
+        AnAction("More", "More actions", AllIcons.Actions.More),
+        DumbAware {
+        override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+
+        override fun actionPerformed(event: AnActionEvent) {
+            val menu = DefaultActionGroup()
+            menu.add(iconAction("Accept file", "Accept every pending hunk in the selected file", AllIcons.Actions.Checked, { selectedOrFirstPath() != null }) {
+                val path = selectedOrFirstPath() ?: return@iconAction
+                service().acceptFile(path)
+            })
+            menu.add(iconAction("Reject file", "Reject every pending hunk in the selected file", AllIcons.Actions.Rollback, { selectedOrFirstPath() != null }) {
+                val path = selectedOrFirstPath() ?: return@iconAction
+                service().rejectFile(path)
+            })
+            menu.add(iconAction("Show diff", "Show the diff for the selected file", AllIcons.Actions.Diff, { selectedChange() != null }) {
+                showSelectedDiff()
+            })
+            menu.add(iconAction("Open", "Open the selected hunk", AllIcons.Actions.Edit, {
+                selectedHunk() != null && selectedChange()?.let { SessionFiles.find(it.path) != null } == true
+            }) {
+                openSelectedHunk()
+            })
+            val popup = ActionManager.getInstance().createActionPopupMenu(ReviewActionIds.TOOLBAR_PLACE, menu)
+            popup.component.show(headerToolbar.component, 0, headerToolbar.component.height)
+        }
     }
 
     private fun installHover() {

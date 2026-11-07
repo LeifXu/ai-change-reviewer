@@ -12,9 +12,10 @@ import java.security.MessageDigest
  * Splits baseline text and current text into reviewable hunks.
  *
  * [ComparisonManager.compareLines] is the public line-fragment API used by the IDE diff
- * viewer (`com.intellij.diff.comparison`). [ComparisonPolicy.DEFAULT] keeps whitespace and
- * line-ending changes, which a review tool has to show. Word and character fragments are
- * a lower level than a hunk, and the internal ByLine comparators are not a stable API.
+ * viewer (`com.intellij.diff.comparison`). [ComparisonPolicy.DEFAULT] keeps whitespace.
+ * Inputs are normalized to `\n` with no byte-order mark first, so a Windows CRLF or BOM
+ * difference is not a hunk. Word and character fragments are a lower level than a hunk,
+ * and the internal ByLine comparators are not a stable API.
  *
  * A fragment's id is a truncated SHA-256 of its kind and the exact before/after slices,
  * plus an occurrence index among identical slices in document order. An edit that does not
@@ -24,32 +25,34 @@ import java.security.MessageDigest
  */
 internal object HunkComputer {
     fun compute(baseline: String, current: String): List<ReviewHunk> {
-        if (baseline == current) {
+        val before = ReviewText.normalize(baseline)
+        val after = ReviewText.normalize(current)
+        if (before == after) {
             return emptyList()
         }
         val fragments = try {
             ComparisonManager.getInstance().compareLines(
-                baseline,
-                current,
+                before,
+                after,
                 ComparisonPolicy.DEFAULT,
                 EmptyProgressIndicator(),
             )
         } catch (cancelled: ProcessCanceledException) {
             throw cancelled
         } catch (_: DiffTooBigException) {
-            return listOf(wholeFile(baseline, current))
+            return listOf(wholeFile(before, after))
         }
         if (fragments.isEmpty()) {
-            return listOf(wholeFile(baseline, current))
+            return listOf(wholeFile(before, after))
         }
         val occurrences = HashMap<String, Int>()
         val hunks = ArrayList<ReviewHunk>(fragments.size)
         for (fragment in fragments) {
-            val hunk = fromFragment(baseline, current, fragment, occurrences) ?: continue
+            val hunk = fromFragment(before, after, fragment, occurrences) ?: continue
             hunks.add(hunk)
         }
         if (hunks.isEmpty()) {
-            return listOf(wholeFile(baseline, current))
+            return listOf(wholeFile(before, after))
         }
         return hunks
     }

@@ -388,7 +388,8 @@ class EditorReviewTest : BasePlatformTestCase() {
         disposeOnTearDown(panel)
         dispatch()
         val actions = buttonTexts(panel.reviewActions)
-        assertTrue(actions.containsAll(listOf("Accept file", "Reject file", "Previous", "Next")))
+        assertTrue(actions.containsAll(listOf("Previous change", "Next change", "Accept all", "Reject all")))
+        assertFalse(actions.any { it.contains("Accept file") || it.contains("Reject file") })
 
         val wrapped = ReviewNavigator.next(project)
         assertNotNull(wrapped)
@@ -673,8 +674,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
         dispatch()
         val panel = data!!.apply(selectedFileEditor(file)) as com.intellij.ui.EditorNotificationPanel
-        assertTrue(panel.text.contains("Change"))
-        assertTrue(panel.text.contains("of"))
+        assertTrue(panel.text.contains("Change 1 of"))
         service().acceptFile(file.path)
         dispatch()
         assertNull(provider.collectNotificationData(project, file))
@@ -690,7 +690,8 @@ class EditorReviewTest : BasePlatformTestCase() {
         dispatch()
         val actions = panel.reviewActions
         val labels = buttonTexts(actions)
-        assertTrue(labels.containsAll(listOf("Accept file", "Reject file", "Previous", "Next", "Accept all", "Reject all")))
+        assertTrue(labels.containsAll(listOf("Previous change", "Next change", "Accept all", "Reject all")))
+        assertFalse(labels.any { it.contains("Accept file") || it.contains("Reject file") })
         actions.setSize(420, 400)
         actions.doLayout()
         for (index in 0 until actions.componentCount) {
@@ -783,18 +784,12 @@ class EditorReviewTest : BasePlatformTestCase() {
         dispatch()
 
         val actions = panel.reviewActions
-        actions.setSize(200, 1000)
-        val needed = actions.preferredSize.height
-        assertTrue(needed < 320)
-        assertTrue(actions.componentCount >= 4)
-        actions.setSize(200, needed.coerceAtLeast(1))
+        actions.setSize(actions.preferredSize)
         actions.doLayout()
-        for (index in 0 until actions.componentCount) {
-            val child = actions.getComponent(index)
-            assertTrue(child.x >= 0 && child.y >= 0)
-            assertTrue(child.y + child.height <= actions.height + 1)
-            assertTrue(child.x + child.width <= actions.width + 1)
-        }
+        assertTrue(actions.componentCount >= 4)
+        assertTrue("toolbar height ${actions.preferredSize.height}", actions.preferredSize.height < 64)
+        val tops = (0 until actions.componentCount).map { actions.getComponent(it).y }.distinct()
+        assertEquals(1, tops.size)
 
         panel.openListedChange(0)
         dispatch()
@@ -890,6 +885,12 @@ class EditorReviewTest : BasePlatformTestCase() {
         val texts = ArrayList<String>()
         if (root is javax.swing.AbstractButton) {
             texts.add(root.text)
+        }
+        if (root is com.intellij.openapi.actionSystem.impl.ActionButton) {
+            val label = root.presentation.text
+            if (!label.isNullOrBlank()) {
+                texts.add(label)
+            }
         }
         if (root is com.intellij.ui.HyperlinkLabel) {
             texts.add(root.text)
