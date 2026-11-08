@@ -43,8 +43,13 @@ import dev.local.aichangereviewer.session.label
 import java.awt.BorderLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.AbstractAction
+import javax.swing.KeyStroke
 import java.awt.event.MouseMotionAdapter
 import javax.swing.DefaultListModel
 import javax.swing.Icon
@@ -145,7 +150,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         statusChip.add(captureDot)
         statusChip.add(captureStateLabel)
         visualProgress.foreground = ReviewColors.captionText
-        visualProgress.font = dev.local.aichangereviewer.editor.ReviewTheme.semibold()
+        visualProgress.font = dev.local.aichangereviewer.editor.ReviewTheme.regular()
         headerGroup.add(iconAction("Previous change", "Previous change (Alt+Page Up)", AllIcons.Actions.PreviousOccurence, { sessionPending() }) {
             dev.local.aichangereviewer.editor.ReviewOperations.previous(project)
         })
@@ -219,6 +224,11 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             }
         }
         installHover()
+        bindRowKeys()
+        getAccessibleContext().accessibleName = "AI Change Reviewer"
+        accordion.getAccessibleContext().accessibleName = "Changed files"
+        accordion.getAccessibleContext().accessibleDescription =
+            "Select a file. Alt+Shift+Y accepts it and Alt+Shift+N rejects it."
 
         val bus = project.messageBus.connect(this)
         bus.subscribe(
@@ -516,7 +526,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 null,
             )
             empty.appendLine(
-                "Start a capture, then review the edits.",
+                "Start capture, then review the edits.",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
                 null,
             )
@@ -533,7 +543,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 null,
             )
             empty.appendLine(
-                "Edits show up here while capture is running.",
+                "Edits show up here while capture is on.",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
                 null,
             )
@@ -617,6 +627,37 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             })
             val popup = ActionManager.getInstance().createActionPopupMenu(ReviewActionIds.TOOLBAR_PLACE, menu)
             popup.component.show(headerToolbar.component, 0, headerToolbar.component.height)
+        }
+    }
+
+    private fun bindRowKeys() {
+        val input = accordion.getInputMap(JComponent.WHEN_FOCUSED)
+        input.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_Y, InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK),
+            "review.acceptRow",
+        )
+        input.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_N, InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK),
+            "review.rejectRow",
+        )
+        accordion.actionMap.put("review.acceptRow", rowKeyAction(RowAction.ACCEPT))
+        accordion.actionMap.put("review.rejectRow", rowKeyAction(RowAction.REJECT))
+    }
+
+    private fun rowKeyAction(action: RowAction): AbstractAction {
+        return object : AbstractAction() {
+            override fun actionPerformed(event: ActionEvent) {
+                val index = accordion.selectedIndex
+                if (index < 0 || index >= accordionModel.size()) {
+                    return
+                }
+                val row = accordionModel.getElementAt(index)
+                if (row.hunkIndex < 0 && row.fileIndex >= 0) {
+                    performFile(row.fileIndex, action)
+                } else if (row.hunkIndex >= 0) {
+                    performHunk(row.hunkIndex, action)
+                }
+            }
         }
     }
 

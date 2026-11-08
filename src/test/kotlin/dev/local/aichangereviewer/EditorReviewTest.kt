@@ -558,7 +558,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         var x = 8
         val height = if (crude) 22 else 18
         val y = (image.height - height) / 2
-        val arc = if (crude) height else 4
+        val arc = if (crude) 4 else height
         for ((label, accept) in labels) {
             val width = metrics.stringWidth(label) + if (crude) 20 else 12
             val fill = when {
@@ -674,10 +674,71 @@ class EditorReviewTest : BasePlatformTestCase() {
         FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
         dispatch()
         val panel = data!!.apply(selectedFileEditor(file)) as com.intellij.ui.EditorNotificationPanel
-        assertTrue(panel.text.contains("Change 1 of"))
+        assertTrue(panel.text.contains("Hunk 1 of"))
         service().acceptFile(file.path)
         dispatch()
         assertNull(provider.collectNotificationData(project, file))
+    }
+
+    fun testPolishScreenshots() {
+        val source = file("src/polish.py", "alpha\nkeep\n")
+        service().startCapture()
+        edit(source, "ALPHA\nkeep\nbeta\n")
+        dispatch()
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
+        dispatch()
+        val editor = FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, source, 0), true)
+        assertNotNull(editor)
+        dispatch()
+        val renderer = dev.local.aichangereviewer.editor.ReviewControlsRenderer(source.path, "shot")
+        val dir = File("/opt/cursor/artifacts")
+        dir.mkdirs()
+        val wasDark = !com.intellij.ui.JBColor.isBright()
+        try {
+            val themes = listOf("light" to false, "dark" to true)
+            for ((name, dark) in themes) {
+                com.intellij.ui.JBColor.setDark(dark)
+                val page = if (dark) Color(0x2B, 0x2D, 0x30) else Color(0xF6, 0xF7, 0xF9)
+                val ink = if (dark) Color(0xE6, 0xE8, 0xEB) else Color(0x1F, 0x23, 0x28)
+                javax.swing.UIManager.put("List.background", page)
+                javax.swing.UIManager.put("List.foreground", ink)
+                javax.swing.UIManager.put("Panel.background", page)
+                panel.background = page
+                panel.setBounds(0, 0, 440, 520)
+                fun layoutAll(component: java.awt.Container) {
+                    component.doLayout()
+                    component.components.forEach { child ->
+                        if (child is java.awt.Container) {
+                            layoutAll(child)
+                        }
+                    }
+                }
+                layoutAll(panel)
+                val window = BufferedImage(440, 520, BufferedImage.TYPE_INT_RGB)
+                val windowGraphics = window.createGraphics()
+                panel.paint(windowGraphics)
+                windowGraphics.dispose()
+                ImageIO.write(window, "png", File(dir, "tool-window-$name.png"))
+
+                val pills = BufferedImage(420, 48, BufferedImage.TYPE_INT_RGB)
+                val pillsGraphics = pills.createGraphics()
+                pillsGraphics.color = if (dark) Color(0x2B, 0x2D, 0x30) else Color(0xF7, 0xF8, 0xFA)
+                pillsGraphics.fillRect(0, 0, pills.width, pills.height)
+                pillsGraphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+                pillsGraphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                pillsGraphics.font = dev.local.aichangereviewer.editor.ReviewControlsRenderer.buttonFont(editor!!)
+                renderer.paintChips(editor, pillsGraphics, 12, 12, com.intellij.util.ui.JBUI.scale(20))
+                pillsGraphics.dispose()
+                ImageIO.write(pills, "png", File(dir, "inlay-pills-$name.png"))
+            }
+        } finally {
+            com.intellij.ui.JBColor.setDark(wasDark)
+        }
+        assertTrue(File(dir, "tool-window-light.png").length() > 1000)
+        assertTrue(File(dir, "tool-window-dark.png").length() > 1000)
+        assertTrue(File(dir, "inlay-pills-light.png").length() > 500)
+        assertTrue(File(dir, "inlay-pills-dark.png").length() > 500)
     }
 
     fun testToolWindowKeepsFileActionsAndNavigation() {

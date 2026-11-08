@@ -35,6 +35,8 @@ internal class ReviewNavigationBanner : EditorNotificationProvider, DumbAware {
             panel.text(bannerText(ReviewNavigator.progressLabel(project, file.path, offset)))
             panel.createActionLabel("Previous") { ReviewOperations.previous(project) }
             panel.createActionLabel("Next") { ReviewOperations.next(project) }
+            panel.createActionLabel("Accept file") { ReviewOperations.acceptFile(project, file.path) }
+            panel.createActionLabel("Reject file") { ReviewOperations.rejectFile(project, file.path) }
             panel
         }
     }
@@ -42,8 +44,8 @@ internal class ReviewNavigationBanner : EditorNotificationProvider, DumbAware {
     private fun bannerText(progress: String): String {
         val parts = progress.split('/')
         if (parts.size == 2) {
-            return "Change ${parts[0]} of ${parts[1]}"
+            return "Hunk ${parts[0]} of ${parts[1]}"
         }
-        return "Change $progress"
+        return "Hunk $progress"
     }
 }

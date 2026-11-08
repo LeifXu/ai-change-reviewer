@@ -2,7 +2,7 @@
 
 个人本地使用的 IntelliJ 平台插件，用来审阅外部 AI 工具（Codex CLI、Cursor Agent 等）改过的文件。核心保持与厂商无关：不接入任何模型，也不提供聊天功能。插件不会发布到 JetBrains Marketplace。
 
-当前版本：**0.8.0**（浮动审阅条、行尾操作、词级高亮）。目标 IDE 是 **2026.3**（build `263`）的 GoLand、PyCharm 和 RustRover。目前只保证 Windows。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器给新增和修改的行加很淡的底色，并只在改过的词上加深；删除的基线文本仍是红色只读 inlay（不写进 Document）。每个 pending hunk 在第一行上方有一条紧凑工具条（上一个、下一个、Accept、Reject）。编辑器顶部用平台的 EditorNotification 显示 `Change N of M` 和 Previous / Next。文件级 Accept / Reject 在工具窗口的每个文件行上，Accept all / Reject all 在列表上方。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口按文件卡片列出变更。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。一轮里没有新文件时，气球写 `Codex finished · no new changes`。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
+当前版本：**0.8.0**（浮动审阅条、行尾操作、词级高亮）。目标 IDE 是 **2026.3**（build `263`）的 GoLand、PyCharm 和 RustRover。目前只保证 Windows。WSL 路径和脚本还在，但是实验性的，暂不维护。插件可以开始一次捕获会话，在文件真正发生变化时记下捕获开始时的内容（含已有的未提交改动和未保存的编辑器缓冲），把每个文件的差异拆成 hunk。捕获期间，打开的编辑器给新增和修改的行加很淡的底色，并只在改过的词上加深；删除的基线文本仍是红色只读 inlay（不写进 Document）。每个 pending hunk 在第一行上方有一条紧凑工具条（上一个、下一个、Accept、Reject）。编辑器顶部用平台的 EditorNotification 显示 `Hunk N of M`、Previous、Next、Accept file 和 Reject file。文件级 Accept / Reject 在工具窗口的每个文件行上，Accept all / Reject all 在列表上方。Alt+Page Down / Alt+Page Up 在 pending hunk 之间移动，可以跨文件。Alt+Shift+Y 接受光标处的变更，Alt+Shift+N 拒绝它。其余审阅操作都可以在 Keymap 里绑定。工具窗口按文件卡片列出变更。外部工具改完一轮后，可以用回环 HTTP 通知插件；完成通知不会自己开始基线。一轮里没有新文件时，气球写 `Codex finished · no new changes`。设置里的 Enable animations 默认打开，单元测试和简化界面下动效是即时的。超过 1 MiB 的文本文件会在工具窗口显示 `too large to review`，不进入 diff。
 
 - 插件 id：`dev.local.aichangereviewer`
 - 目标 IDE：GoLand、PyCharm、RustRover 2026.3（`since-build` `263`，`until-build` `263.*`）。不覆盖 2026.2。
@@ -86,7 +86,7 @@ Gradle 会准备一个带本插件的 GoLand 2026.3 沙箱并启动它。Linux �
 - 新增行用很淡的方案绿色，修改行用很淡的蓝色。改过的词再用 `ComparisonManager.compareWords` 加深。行号槽是 3px 圆角条：新增绿、修改蓝、删除是红色小楔形
 - 删除、修改的基线文本用 `InlayModel.addBlockElement` 画在对应位置上方：编辑器正常文字色，浅红色背景，删掉的词再加深，没有删除线。颜色优先取配色方案的 `DiffColors.DIFF_DELETED`；方案色是灰色或缺失时用浅红色回退（浅色 `0xF6E6E4`，深色 `0x3E2E2E`）。这些字只存在于 inlay 的渲染器里，不会 `replaceString` 进 Document
 - 光标或指针所在的 hunk 用 `addAfterLineEndElement` 把 Accept / Reject 放在第一行行尾，不增加行高。未聚焦的 hunk 宽度为 1，只留槽标记。点击和对应的快捷键动作都走 `ReviewOperations`，再进入 `ReviewSessionService` 的 accept / reject，冲突提示和 “Reject AI change” 撤销名都不变。Show diff 留在工具窗口
-- 编辑器顶部是平台的 `EditorNotificationPanel`，只在该文件还有 pending hunk 时出现，文案是 `Change N of M`，加上 Previous / Next。N 按全部 pending hunk 的路径和偏移排序。它和工具窗口的 `3 of 8 reviewed` 不是同一个数。没有再往编辑器分层面板上挂浮动组件。
+- 编辑器顶部是平台的 `EditorNotificationPanel`，只在该文件还有 pending hunk 时出现，文案是 `Hunk N of M`，加上 Previous、Next、Accept file、Reject file。N 按全部 pending hunk 的路径和偏移排序。它和工具窗口的 `3 of 8 reviewed` 不是同一个数。没有再往编辑器分层面板上挂浮动组件。
 - **Next change** 是 Alt+Page Down，**Previous change** 是 Alt+Page Up。Alt+Shift+Up / Down 已经是“上移 / 下移当前行”，所以没有占用。到最后一个再 Next 会回到第一个
 - 标记跟着会话重算更新。接受、拒绝，或该文件不再有 pending hunk 时清掉。Stop capture 后编辑器标记和通知条都去掉；工具窗口仍保留这次会话的列表
 - 编辑器关闭时卸下该编辑器的 highlighter 和 inlay。工程关闭时宿主 `Disposable` 一起释放

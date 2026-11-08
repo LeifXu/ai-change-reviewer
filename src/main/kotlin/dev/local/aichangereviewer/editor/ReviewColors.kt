@@ -5,6 +5,7 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.ui.JBColor
+import com.intellij.util.ui.JBUI
 import dev.local.aichangereviewer.session.HunkKind
 import java.awt.Color
 import kotlin.math.max
@@ -45,7 +46,8 @@ internal object ReviewColors {
     val barFill: Color = JBColor(Color(255, 255, 255, 210), Color(32, 36, 42, 220))
     val barBorder: Color = JBColor(Color(0, 0, 0, 28), Color(255, 255, 255, 32))
     val barTrack: Color = JBColor(Color(0, 0, 0, 18), Color(255, 255, 255, 28))
-    val barProgress: Color = JBColor(Color(0x3D, 0x8B, 0x5F), Color(0x6F, 0xC2, 0x8E))
+    val barProgress: Color
+        get() = accent()
     val captionText: Color = JBColor(Color(0x1F, 0x23, 0x28), Color(0xE8, 0xEE, 0xF4))
     val unsavedDot: Color = JBColor(Color(0xD9, 0x8A, 0x1C), Color(0xE0, 0xB0, 0x50))
     val mutedText: Color = JBColor(Color(0x6E, 0x77, 0x81), Color(0x8B, 0x94, 0x9E))
@@ -53,15 +55,20 @@ internal object ReviewColors {
     val badgeText: Color = JBColor(Color(0x3D, 0x44, 0x4D), Color(0xD0, 0xD7, 0xDE))
     val captureDot: Color = JBColor(Color(0x2F, 0x9E, 0x5A), Color(0x6F, 0xC2, 0x8E))
     val idleDot: Color = JBColor(Color(0xB0, 0xB8, 0xC2), Color(0x6E, 0x76, 0x81))
-    val rowSelection: Color = JBColor(Color(0xE4, 0xEE, 0xFC), Color(0x2A, 0x34, 0x48))
-    val rowHover: Color = JBColor(Color(0, 0, 0, 14), Color(255, 255, 255, 16))
-    val kindAdded: Color = JBColor(Color(0x3D, 0x8B, 0x5F), Color(0x6F, 0xC2, 0x8E))
-    val kindDeleted: Color = JBColor(Color(0xB5, 0x55, 0x4D), Color(0xE0, 0x8A, 0x84))
-    val kindModified: Color = JBColor(Color(0x1F, 0x6F, 0xEB), Color(0x79, 0xB8, 0xFF))
-    val modifiedBackgroundLight: Color = Color(0xE4, 0xEE, 0xFB)
-    val modifiedBackgroundDark: Color = Color(0x1C, 0x2A, 0x40)
-    val modifiedGutterLight: Color = Color(0x3B, 0x82, 0xF6)
-    val modifiedGutterDark: Color = Color(0x6C, 0xB6, 0xFF)
+    val rowHover: Color = JBColor(Color(0, 0, 0, 12), Color(255, 255, 255, 14))
+    val kindAdded: Color = JBColor(Color(0x3E, 0x8F, 0x62), Color(0x7D, 0xCA, 0xA0))
+    val kindDeleted: Color = JBColor(Color(0xA1, 0x5C, 0x56), Color(0xD7, 0xA2, 0x9C))
+
+    /** One quiet accent, mixed from the theme focus color toward a neutral gray. */
+    val kindModified: Color
+        get() = accent()
+
+    val rowSelection: Color
+        get() = Motion.withAlpha(accent(), if (JBColor.isBright()) 0.16f else 0.28f)
+    val modifiedBackgroundLight: Color = Color(0xEE, 0xF1, 0xF4)
+    val modifiedBackgroundDark: Color = Color(0x2A, 0x2E, 0x34)
+    val modifiedGutterLight: Color = Color(0x8A, 0x9A, 0xAA)
+    val modifiedGutterDark: Color = Color(0x8E, 0x9A, 0xA8)
     val headerFill: Color = JBColor(Color(255, 255, 255, 210), Color(255, 255, 255, 16))
     val headerBorder: Color = JBColor(Color(0, 0, 0, 22), Color(255, 255, 255, 28))
     val cardFill: Color = JBColor(Color(0xF6, 0xF8, 0xFA), Color(255, 255, 255, 16))
@@ -78,8 +85,8 @@ internal object ReviewColors {
     val chipAcceptBorderLight: Color = Color(0x8F, 0xC9, 0xA4)
     val chipAcceptBorderDark: Color = Color(0x3D, 0x7A, 0x58)
     val chipAcceptBorder: Color = JBColor(chipAcceptBorderLight, chipAcceptBorderDark)
-    val chipRejectFillLight: Color = Color(0, 0, 0, 0)
-    val chipRejectFillDark: Color = Color(0, 0, 0, 0)
+    val chipRejectFillLight: Color = Color(0xF3, 0xF4, 0xF6)
+    val chipRejectFillDark: Color = Color(0x2C, 0x2F, 0x34)
     val chipRejectFill: Color = JBColor(chipRejectFillLight, chipRejectFillDark)
     val chipRejectFillHover: Color = JBColor(Color(0, 0, 0, 16), Color(255, 255, 255, 20))
     val chipRejectTextLight: Color = Color(0x5C, 0x65, 0x70)
@@ -138,6 +145,12 @@ internal object ReviewColors {
     }
 
     private fun mixNamed(from: Color, to: Color, amount: Float): Color = Motion.mix(from, to, amount)
+
+    private fun accent(): Color {
+        val focus = JBUI.CurrentTheme.Focus.focusColor()
+        val neutral = if (JBColor.isBright()) Color(0x4F, 0x5D, 0x6E) else Color(0xC5, 0xCD, 0xD6)
+        return mix(neutral, Color(focus.red, focus.green, focus.blue), 0.40f)
+    }
 
     /** Used when [DiffColors.DIFF_DELETED] has no reddish background. */
     val fallbackDeletedBackgroundLight: Color = Color(0xF6, 0xE6, 0xE4)

@@ -260,7 +260,7 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
-        return JBUI.scale(22)
+        return JBUI.scale(26)
     }
 
     override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
@@ -277,7 +277,7 @@ internal class ReviewControlsRenderer(
             if (reveal < 0.04f) {
                 return
             }
-            val pillHeight = JBUI.scale(18).coerceAtMost(targetRegion.height - JBUI.scale(2)).coerceAtLeast(1)
+            val pillHeight = JBUI.scale(20).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
             val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
             paintChips(editor, canvas, targetRegion.x, y, pillHeight)
         } finally {
@@ -313,7 +313,7 @@ internal class ReviewControlsRenderer(
 
     companion object {
         internal const val GAP: Int = 4
-        internal const val CHIP_ARC: Int = 4
+        internal const val CHIP_ARC: Int = 20
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         val LABELS: List<Pair<HunkControl, String>> = listOf(
             HunkControl.PREVIOUS to "\u2191",
