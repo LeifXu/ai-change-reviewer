@@ -14,7 +14,6 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
-import dev.local.aichangereviewer.actions.ReviewActionIds
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
@@ -22,11 +21,14 @@ import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.editor.EditorReviewHost
 import dev.local.aichangereviewer.editor.Motion
 import dev.local.aichangereviewer.editor.MotionGate
 import dev.local.aichangereviewer.editor.ReviewColors
 import dev.local.aichangereviewer.editor.ReviewDiff
+import dev.local.aichangereviewer.editor.ReviewOperations
+import dev.local.aichangereviewer.editor.ReviewTheme
 import dev.local.aichangereviewer.external.AgentTurnLog
 import dev.local.aichangereviewer.external.ReviewBalloons
 import dev.local.aichangereviewer.session.CaptureState
@@ -41,6 +43,8 @@ import dev.local.aichangereviewer.session.SessionListener
 import dev.local.aichangereviewer.session.SessionSnapshot
 import dev.local.aichangereviewer.session.label
 import java.awt.BorderLayout
+import java.awt.Cursor
+import java.awt.Dimension
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.event.ActionEvent
@@ -48,22 +52,21 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import javax.swing.AbstractAction
-import javax.swing.KeyStroke
 import java.awt.event.MouseMotionAdapter
+import javax.swing.AbstractAction
+import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.Icon
 import javax.swing.JComponent
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.Timer
 import kotlin.math.abs
 
 /**
- * Native tool-window body: capture state, changed files, and the hunks of the selected file.
- *
- * The header is one row: status, reviewed count, and an icon toolbar. File accept and
- * reject stay on each file row. Session ids stay on the header tooltip. Opening a hunk
- * uses [OpenFileDescriptor].
+ * Native tool-window body: flat IDE header with capture status, progress, and
+ * icon toolbar; optional external-turn strip; and a tree-accordion of changed
+ * files and their pending hunks.
  */
 class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWindowPanel>(BorderLayout()), Disposable {
 
@@ -76,7 +79,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
     private val visualProgress = JBLabel()
     private val captureDot = CaptureDot()
     private val progressBar = ThinProgress()
-    private val statusChip = StatusChip()
+    private val statusPill = StatusPill()
     private var barValue = 0
     private var barTarget = 0
     private val chromeTimer = Timer(Motion.FRAME_MS) { onChromeTick() }
@@ -133,10 +136,10 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         get() = headerToolbar.component
 
     init {
-        border = JBUI.Borders.empty(8, 8, 6, 8)
-        background = UIUtil.getPanelBackground()
+        border = JBUI.Borders.empty()
+        background = UIUtil.getListBackground()
         isOpaque = true
-        preferredSize = JBUI.size(420, 520)
+        preferredSize = JBUI.size(380, 520)
 
         accordion.visibleRowCount = 8
         accordion.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -145,57 +148,87 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         styleList(accordion)
         chromeTimer.isRepeats = true
 
-        captureStateLabel.font = dev.local.aichangereviewer.editor.ReviewTheme.meta()
-        captureDot.preferredSize = java.awt.Dimension(JBUI.scale(8), JBUI.scale(8))
-        statusChip.add(captureDot)
-        statusChip.add(captureStateLabel)
-        visualProgress.foreground = ReviewColors.captionText
-        visualProgress.font = dev.local.aichangereviewer.editor.ReviewTheme.regular()
+        captureStateLabel.font = ReviewTheme.meta()
+        captureDot.preferredSize = Dimension(JBUI.scale(8), JBUI.scale(8))
+        statusPill.add(captureDot)
+        statusPill.add(captureStateLabel)
+
+        visualProgress.foreground = ReviewColors.secondaryText
+        visualProgress.font = ReviewTheme.meta()
+
         headerGroup.add(iconAction("Previous change", "Previous change (Alt+Page Up)", AllIcons.Actions.PreviousOccurence, { sessionPending() }) {
-            dev.local.aichangereviewer.editor.ReviewOperations.previous(project)
+            ReviewOperations.previous(project)
         })
         headerGroup.add(iconAction("Next change", "Next change (Alt+Page Down)", AllIcons.Actions.NextOccurence, { sessionPending() }) {
-            dev.local.aichangereviewer.editor.ReviewOperations.next(project)
+            ReviewOperations.next(project)
         })
+        headerGroup.addSeparator()
         headerGroup.add(iconAction("Accept all", "Accept all pending changes", AllIcons.Actions.Checked, { sessionPending() }) {
             service().acceptSession()
         })
         headerGroup.add(iconAction("Reject all", "Reject all pending changes", AllIcons.Actions.Rollback, { sessionPending() }) {
             service().rejectSession()
         })
+        headerGroup.addSeparator()
         headerGroup.add(CaptureToggleAction())
         headerGroup.add(MoreAction())
         headerToolbar.targetComponent = this
+        headerToolbar.isReservePlaceAutoPopupIcon = false
         headerToolbar.component.isOpaque = false
-        val headerRow = JBPanel<JBPanel<*>>(GridBagLayout()).apply { isOpaque = false }
-        val chipConstraints = GridBagConstraints().apply {
-            gridx = 0
-            gridy = 0
-            anchor = GridBagConstraints.CENTER
-            insets = JBUI.insetsRight(8)
+
+        val headerRow = JBPanel<JBPanel<*>>(GridBagLayout()).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(6, 12, 6, 8)
         }
-        val progressConstraints = GridBagConstraints().apply {
-            gridx = 1
-            gridy = 0
-            weightx = 1.0
-            fill = GridBagConstraints.HORIZONTAL
-            anchor = GridBagConstraints.CENTER
-            insets = JBUI.insetsRight(8)
+        headerRow.add(
+            statusPill,
+            GridBagConstraints().apply {
+                gridx = 0
+                gridy = 0
+                anchor = GridBagConstraints.WEST
+                insets = JBUI.insetsRight(8)
+            },
+        )
+        headerRow.add(
+            visualProgress,
+            GridBagConstraints().apply {
+                gridx = 1
+                gridy = 0
+                weightx = 1.0
+                fill = GridBagConstraints.HORIZONTAL
+                anchor = GridBagConstraints.WEST
+                insets = JBUI.insetsRight(4)
+            },
+        )
+        headerRow.add(
+            headerToolbar.component,
+            GridBagConstraints().apply {
+                gridx = 2
+                gridy = 0
+                anchor = GridBagConstraints.EAST
+            },
+        )
+
+        turnsLabel.foreground = ReviewColors.mutedText
+        turnsLabel.font = ReviewTheme.meta()
+        turnsLabel.border = JBUI.Borders.empty(0, 12, 6, 12)
+        turnsLabel.isVisible = false
+
+        val headerStack = JBPanel<JBPanel<*>>().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            headerRow.alignmentX = LEFT_ALIGNMENT
+            turnsLabel.alignmentX = LEFT_ALIGNMENT
+            add(headerRow)
+            add(turnsLabel)
         }
-        val toolbarConstraints = GridBagConstraints().apply {
-            gridx = 2
-            gridy = 0
-            anchor = GridBagConstraints.CENTER
-        }
-        headerRow.add(statusChip, chipConstraints)
-        headerRow.add(visualProgress, progressConstraints)
-        headerRow.add(headerToolbar.component, toolbarConstraints)
-        progressBar.maximumSize = java.awt.Dimension(Int.MAX_VALUE, JBUI.scale(3))
-        val header = HeaderCard()
-        header.add(headerRow, BorderLayout.CENTER)
+
+        val header = HeaderBar()
+        header.add(headerStack, BorderLayout.CENTER)
         header.add(progressBar, BorderLayout.SOUTH)
 
         center.isOpaque = false
+        center.border = JBUI.Borders.empty(4, 0, 4, 0)
         center.add(scroll(accordion), BorderLayout.CENTER)
 
         add(header, BorderLayout.NORTH)
@@ -320,19 +353,27 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         this.snapshot = snapshot
         rendering = true
         try {
+            val capturing = snapshot.state == CaptureState.CAPTURING
             projectNameLabel.text = "Project: ${project.name}"
             captureStateLabel.text = snapshot.state.label()
+            captureStateLabel.foreground = if (capturing) ReviewColors.captureChipText else ReviewColors.secondaryText
+            statusPill.capturing = capturing
             sessionLabel.text = "Session: ${snapshot.sessionId ?: "(none)"}"
             changeCountLabel.text = "Changes: ${snapshot.changes.size}"
             progressLabel.text = snapshot.progress.label()
             val turn = turnsLine(snapshot.sessionId)
             turnsLabel.text = turn
+            turnsLabel.isVisible = turn.isNotEmpty()
             val reviewed = snapshot.progress.reviewed
             val total = snapshot.progress.total
-            visualProgress.text = if (total == 0) "0 reviewed" else "$reviewed of $total reviewed"
-            visualProgress.toolTipText = listOf(sessionLabel.text, turn).filter { it.isNotEmpty() }.joinToString(" · ")
-            statusChip.toolTipText = visualProgress.toolTipText
-            captureDot.active = snapshot.state == CaptureState.CAPTURING
+            visualProgress.text = when {
+                total == 0 -> ""
+                else -> "$reviewed/$total reviewed"
+            }
+            val tip = listOf(sessionLabel.text, turn).filter { it.isNotEmpty() }.joinToString(" · ")
+            visualProgress.toolTipText = tip
+            statusPill.toolTipText = tip
+            captureDot.active = capturing
             val fraction = if (total == 0) 0f else reviewed.toFloat() / total.toFloat()
             barTarget = (fraction.coerceIn(0f, 1f) * 1000f).toInt()
             if (!MotionGate.active(project)) {
@@ -526,7 +567,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 null,
             )
             empty.appendLine(
-                "Start capture, then review the edits.",
+                "Start capture before running an external agent",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
                 null,
             )
@@ -538,12 +579,12 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
         } else {
             empty.appendLine(
                 IconLoader.getIcon("/icons/empty.svg", javaClass),
-                "No changes yet",
+                "Watching for changes",
                 SimpleTextAttributes.REGULAR_ATTRIBUTES,
                 null,
             )
             empty.appendLine(
-                "Edits show up here while capture is on.",
+                "Edits appear here while capture is active",
                 SimpleTextAttributes.GRAYED_ATTRIBUTES,
                 null,
             )
@@ -617,6 +658,7 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 val path = selectedOrFirstPath() ?: return@iconAction
                 service().rejectFile(path)
             })
+            menu.addSeparator()
             menu.add(iconAction("Show diff", "Show the diff for the selected file", AllIcons.Actions.Diff, { selectedChange() != null }) {
                 showSelectedDiff()
             })
@@ -667,8 +709,42 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
                 val index = accordion.locationToIndex(event.point)
                 val bounds = if (index >= 0) accordion.getCellBounds(index, index) else null
                 val next = if (bounds != null && bounds.contains(event.point)) index else -1
-                if (accordion.getClientProperty(HOVER_INDEX) != next) {
+                var actionHit: RowAction? = null
+                var tip: String? = null
+                if (next >= 0 && next < accordionModel.size() && bounds != null) {
+                    val row = accordionModel.getElementAt(next)
+                    val file = row.hunkIndex < 0 && row.fileIndex >= 0
+                    val localX = event.x - bounds.x
+                    val localY = event.y - bounds.y
+                    if (file && fileActions(row)) {
+                        actionHit = RowChrome.hit(bounds.width, bounds.height, true, localX, localY)
+                        tip = when (actionHit) {
+                            RowAction.ACCEPT -> "Accept file"
+                            RowAction.REJECT -> "Reject file"
+                            RowAction.DIFF -> "Show diff"
+                            null -> null
+                        }
+                    } else if (!file && row.hunkIndex >= 0 && hunkActions(row)) {
+                        actionHit = RowChrome.hitCorner(bounds.width, localX, localY)
+                        tip = when (actionHit) {
+                            RowAction.ACCEPT -> "Accept hunk"
+                            RowAction.REJECT -> "Reject hunk"
+                            RowAction.DIFF -> "Show diff"
+                            null -> null
+                        }
+                    }
+                }
+                val indexChanged = accordion.getClientProperty(HOVER_INDEX) != next
+                val actionChanged = accordion.getClientProperty(HOVER_ACTION) != actionHit
+                if (indexChanged || actionChanged) {
                     accordion.putClientProperty(HOVER_INDEX, next)
+                    accordion.putClientProperty(HOVER_ACTION, actionHit)
+                    accordion.cursor = if (actionHit != null) {
+                        Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                    } else {
+                        Cursor.getDefaultCursor()
+                    }
+                    accordion.toolTipText = tip
                     accordion.repaint()
                 }
             }
@@ -684,8 +760,13 @@ class ReviewToolWindowPanel(private val project: Project) : JBPanel<ReviewToolWi
             }
 
             override fun mouseExited(event: MouseEvent) {
-                if (accordion.getClientProperty(HOVER_INDEX) != -1) {
+                val changed = accordion.getClientProperty(HOVER_INDEX) != -1 ||
+                    accordion.getClientProperty(HOVER_ACTION) != null
+                if (changed) {
                     accordion.putClientProperty(HOVER_INDEX, -1)
+                    accordion.putClientProperty(HOVER_ACTION, null)
+                    accordion.cursor = Cursor.getDefaultCursor()
+                    accordion.toolTipText = null
                     accordion.repaint()
                 }
             }

@@ -87,7 +87,7 @@ internal object ReviewNavigator {
     private fun reveal(project: Project, location: PendingLocation) {
         val file = SessionFiles.find(location.path) ?: return
         val manager = FileEditorManager.getInstance(project)
-        val existing = focusExisting(manager, file)
+        val existing = focusExisting(project, manager, file, location)
         if (existing != null) {
             showHunk(project, existing, location)
             return
@@ -107,13 +107,25 @@ internal object ReviewNavigator {
     }
 
     /** Selects a text editor that is already open. Returns null when the file has no text editor yet. */
-    private fun focusExisting(manager: FileEditorManager, file: VirtualFile): Editor? {
+    private fun focusExisting(
+        project: Project,
+        manager: FileEditorManager,
+        file: VirtualFile,
+        location: PendingLocation,
+    ): Editor? {
         val composite = manager.getComposite(file) ?: return null
         val editors = composite.allEditors
         val providers = composite.allProviders
         for (index in editors.indices) {
             val editor = editors[index]
             if (editor is TextEditor && !editor.editor.isDisposed) {
+                val activeEditor = (manager.selectedEditor as? TextEditor)?.editor
+                if (activeEditor !== editor.editor) {
+                    val targetOffset = location.hunk.startOffset2.coerceIn(0, editor.editor.document.textLength)
+                    val descriptor = OpenFileDescriptor(project, file, targetOffset)
+                    val request = FileEditorOpenRequest.fromDescriptor(descriptor).withRequestFocus(true)
+                    manager.requestOpenTextEditor(descriptor, request)
+                }
                 providers.getOrNull(index)?.editorTypeId?.let { id ->
                     manager.setSelectedEditor(file, id)
                 }

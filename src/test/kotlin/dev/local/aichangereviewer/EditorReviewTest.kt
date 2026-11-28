@@ -525,9 +525,19 @@ class EditorReviewTest : BasePlatformTestCase() {
         writeInlineActionShots(editor, controls.first().renderer as dev.local.aichangereviewer.editor.ReviewControlsRenderer)
     }
 
-    private fun writeInlineActionShots(editor: Editor, renderer: dev.local.aichangereviewer.editor.ReviewControlsRenderer) {
-        val dir = File("/opt/cursor/artifacts")
+    private fun screenshotDir(): File {
+        val configured = System.getProperty("ai.change.reviewer.screenshotDir")?.takeIf { it.isNotBlank() }
+        val dir = if (configured != null) {
+            File(configured)
+        } else {
+            File(System.getProperty("java.io.tmpdir"), "ai-change-reviewer-test-shots")
+        }
         dir.mkdirs()
+        return dir
+    }
+
+    private fun writeInlineActionShots(editor: Editor, renderer: dev.local.aichangereviewer.editor.ReviewControlsRenderer) {
+        val dir = screenshotDir()
         val live = BufferedImage(360, 40, BufferedImage.TYPE_INT_RGB)
         val liveGraphics = live.createGraphics()
         liveGraphics.color = Color(0x1E, 0x1F, 0x22)
@@ -535,7 +545,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         liveGraphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
         liveGraphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         liveGraphics.font = dev.local.aichangereviewer.editor.ReviewControlsRenderer.buttonFont(editor)
-        renderer.paintChips(editor, liveGraphics, 8, 8, com.intellij.util.ui.JBUI.scale(18))
+        renderer.paintChips(editor, liveGraphics, 8, 9, com.intellij.util.ui.JBUI.scale(22))
         liveGraphics.dispose()
         ImageIO.write(live, "png", File(dir, "inline-actions-after.png"))
         for (dark in listOf(false, true)) {
@@ -681,9 +691,11 @@ class EditorReviewTest : BasePlatformTestCase() {
     }
 
     fun testPolishScreenshots() {
-        val source = file("src/polish.py", "alpha\nkeep\n")
+        val source = file("src/service/polish.py", "def greet():\n    return \"alpha\"\n\nkeep = True\n")
+        val second = file("src/api/routes.py", "def ping():\n    return 200\n")
         service().startCapture()
-        edit(source, "ALPHA\nkeep\nbeta\n")
+        edit(source, "def greet(name: str):\n    return f\"hello {name}\"\n\nkeep = True\nextra = 42\n")
+        edit(second, "def ping():\n    return {\"ok\": True}\n")
         dispatch()
         val panel = ReviewToolWindowPanel(project)
         disposeOnTearDown(panel)
@@ -692,20 +704,22 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertNotNull(editor)
         dispatch()
         val renderer = dev.local.aichangereviewer.editor.ReviewControlsRenderer(source.path, "shot")
-        val dir = File("/opt/cursor/artifacts")
-        dir.mkdirs()
+        val dir = screenshotDir()
         val wasDark = !com.intellij.ui.JBColor.isBright()
+        val prevListBg = javax.swing.UIManager.get("List.background")
+        val prevListFg = javax.swing.UIManager.get("List.foreground")
+        val prevPanelBg = javax.swing.UIManager.get("Panel.background")
         try {
             val themes = listOf("light" to false, "dark" to true)
             for ((name, dark) in themes) {
                 com.intellij.ui.JBColor.setDark(dark)
-                val page = if (dark) Color(0x2B, 0x2D, 0x30) else Color(0xF6, 0xF7, 0xF9)
+                val page = if (dark) Color(0x1E, 0x1F, 0x22) else Color(0xFF, 0xFF, 0xFF)
                 val ink = if (dark) Color(0xE6, 0xE8, 0xEB) else Color(0x1F, 0x23, 0x28)
                 javax.swing.UIManager.put("List.background", page)
                 javax.swing.UIManager.put("List.foreground", ink)
                 javax.swing.UIManager.put("Panel.background", page)
                 panel.background = page
-                panel.setBounds(0, 0, 440, 520)
+                panel.setBounds(0, 0, 420, 480)
                 fun layoutAll(component: java.awt.Container) {
                     component.doLayout()
                     component.components.forEach { child ->
@@ -715,24 +729,27 @@ class EditorReviewTest : BasePlatformTestCase() {
                     }
                 }
                 layoutAll(panel)
-                val window = BufferedImage(440, 520, BufferedImage.TYPE_INT_RGB)
+                val window = BufferedImage(420, 480, BufferedImage.TYPE_INT_RGB)
                 val windowGraphics = window.createGraphics()
                 panel.paint(windowGraphics)
                 windowGraphics.dispose()
                 ImageIO.write(window, "png", File(dir, "tool-window-$name.png"))
 
-                val pills = BufferedImage(420, 48, BufferedImage.TYPE_INT_RGB)
+                val pills = BufferedImage(340, 48, BufferedImage.TYPE_INT_RGB)
                 val pillsGraphics = pills.createGraphics()
-                pillsGraphics.color = if (dark) Color(0x2B, 0x2D, 0x30) else Color(0xF7, 0xF8, 0xFA)
+                pillsGraphics.color = if (dark) Color(0x1E, 0x1F, 0x22) else Color(0xFF, 0xFF, 0xFF)
                 pillsGraphics.fillRect(0, 0, pills.width, pills.height)
                 pillsGraphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
                 pillsGraphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
                 pillsGraphics.font = dev.local.aichangereviewer.editor.ReviewControlsRenderer.buttonFont(editor!!)
-                renderer.paintChips(editor, pillsGraphics, 12, 12, com.intellij.util.ui.JBUI.scale(20))
+                renderer.paintChips(editor, pillsGraphics, 12, 13, com.intellij.util.ui.JBUI.scale(22))
                 pillsGraphics.dispose()
                 ImageIO.write(pills, "png", File(dir, "inlay-pills-$name.png"))
             }
         } finally {
+            javax.swing.UIManager.put("List.background", prevListBg)
+            javax.swing.UIManager.put("List.foreground", prevListFg)
+            javax.swing.UIManager.put("Panel.background", prevPanelBg)
             com.intellij.ui.JBColor.setDark(wasDark)
         }
         assertTrue(File(dir, "tool-window-light.png").length() > 1000)

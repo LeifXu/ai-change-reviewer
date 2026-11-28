@@ -409,6 +409,25 @@ class HunkReviewTest : BasePlatformTestCase() {
         assertTrue(service().changes.none { it.path == change.path })
     }
 
+    fun testRejectCreatedClosedCrlfBomFileDeletesItCleanly() {
+        val anchor = localFile("src/anchor-crlf-created.txt", "anchor\n")
+        service().startCapture()
+        lateinit var created: VirtualFile
+        writeVfs {
+            created = anchor.parent.createChildData(this, "brand-new-crlf.py")
+            created.setBinaryContent("\uFEFFline1\r\nline2\r\n".toByteArray(Charsets.UTF_8))
+        }
+        assertNull(FileDocumentManager.getInstance().getCachedDocument(created))
+
+        val change = changeEnding("brand-new-crlf.py")
+        val result = service().rejectFile(change.path)
+
+        assertTrue(result.toString(), result is ReviewResult.Applied)
+        assertFalse(File(created.path).exists())
+        assertFalse(created.isValid)
+        assertTrue(service().changes.none { it.path == change.path })
+    }
+
     fun testRejectDeletedFileRestoresOnlyWhenPathIsFree() {
         val file = localFile("src/restore.txt", "restore-me\n")
         val occupied = localFile("src/occupied.txt", "original\n")

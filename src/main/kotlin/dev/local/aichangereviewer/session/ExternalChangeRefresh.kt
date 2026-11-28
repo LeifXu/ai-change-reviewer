@@ -201,9 +201,9 @@ internal class ExternalChangeRefresh(
         if (project.isDisposed) {
             return emptyList()
         }
-        return ReadAction.computeBlocking<List<VirtualFile>, RuntimeException> {
+        return inReadAction {
             if (project.isDisposed) {
-                return@computeBlocking emptyList()
+                return@inReadAction emptyList()
             }
             ProjectRootManager.getInstance(project).contentRoots.filter { root ->
                 root.isValid && root.isDirectory && root.isInLocalFileSystem

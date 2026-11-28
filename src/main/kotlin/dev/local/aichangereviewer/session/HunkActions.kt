@@ -115,7 +115,7 @@ internal class HunkActions(
                 )
             }, *psiArray(psi))
             if (aborted == null) {
-                model.syncContent(path, FileContent.Text(document.text), System.currentTimeMillis())
+                model.syncContent(path, FileContent.Text(ReviewText.normalize(document.text)), System.currentTimeMillis())
             } else {
                 model.unmarkReviewed(path, hunkId)
             }
@@ -208,7 +208,7 @@ internal class HunkActions(
             })
             val restoredText = restored
             if (aborted == null && restoredText != null) {
-                model.syncContent(path, FileContent.Text(restoredText), System.currentTimeMillis())
+                model.syncContent(path, FileContent.Text(ReviewText.normalize(restoredText)), System.currentTimeMillis())
             } else {
                 model.unmarkReviewed(path, hunkId)
             }
@@ -244,11 +244,12 @@ internal class HunkActions(
                 return@Runnable
             }
             val document = FileDocumentManager.getInstance().getDocument(current)
-            val text = document?.text ?: try {
+            val rawText = document?.text ?: try {
                 VfsUtilCore.loadText(current)
             } catch (_: IOException) {
                 null
             }
+            val text = rawText?.let { ReviewText.normalize(it) }
             if (text != snapshot) {
                 aborted = CREATED_DIVERGED
                 return@Runnable
@@ -262,9 +263,10 @@ internal class HunkActions(
                 aborted = "The file could not be deleted. ${failure.message ?: "Nothing was changed."}"
             }
         })
-        if (aborted != null) {
+        val failure = aborted
+        if (failure != null) {
             ids.forEach { model.unmarkReviewed(path, it) }
-            return conflict(path, aborted!!)
+            return conflict(path, failure)
         }
         model.syncContent(path, FileContent.Absent, System.currentTimeMillis())
         if (change.hunks.isEmpty() && ids.isEmpty()) {
@@ -311,13 +313,19 @@ internal class HunkActions(
             return ReviewResult.Applied(0)
         }
         var applied = 0
+        var notice: String? = null
         for (id in ids) {
             when (val result = action(id)) {
-                is ReviewResult.Applied -> applied += result.applied
+                is ReviewResult.Applied -> {
+                    applied += result.applied
+                    if (result.notice != null) {
+                        notice = result.notice
+                    }
+                }
                 is ReviewResult.Conflict -> return stop(applied, result.message)
             }
         }
-        return ReviewResult.Applied(applied)
+        return ReviewResult.Applied(applied, notice)
     }
 
     private fun applyPlan(
@@ -328,13 +336,19 @@ internal class HunkActions(
             return ReviewResult.Applied(0)
         }
         var applied = 0
+        var notice: String? = null
         for ((path, id) in plan) {
             when (val result = action(path, id)) {
-                is ReviewResult.Applied -> applied += result.applied
+                is ReviewResult.Applied -> {
+                    applied += result.applied
+                    if (result.notice != null) {
+                        notice = result.notice
+                    }
+                }
                 is ReviewResult.Conflict -> return stop(applied, result.message)
             }
         }
-        return ReviewResult.Applied(applied)
+        return ReviewResult.Applied(applied, notice)
     }
 
     private fun stop(applied: Int, message: String): ReviewResult.Conflict {
@@ -367,7 +381,7 @@ internal class HunkActions(
                 FileContent.Text(ReviewText.normalize(document.text))
             } else {
                 try {
-                    FileContent.Text(ReviewText.normalize(VfsUtilCore.loadText(file).toString()))
+                    FileContent.Text(ReviewText.normalize(VfsUtilCore.loadText(file)))
                 } catch (_: IOException) {
                     FileContent.Absent
                 }
@@ -383,18 +397,7 @@ internal class HunkActions(
         return inRead { PsiManager.getInstance(project).findFile(file) }
     }
 
-    private fun <T> inRead(block: () -> T): T {
-        val application = ApplicationManager.getApplication()
-        if (application.isReadAccessAllowed) {
-            return block()
-        }
-        // computeBlocking asserts a background thread. A Reject click runs on the EDT,
-        // and calling it there is reported as an IDE error.
-        if (application.isDispatchThread) {
-            return application.runReadAction(Computable { block() })
-        }
-        return ReadAction.computeBlocking<T, RuntimeException> { block() }
-    }
+    private fun <T> inRead(block: () -> T): T = inReadAction(block)
 
     private fun documentBlock(document: Document): String? {
         if (document.isInBulkUpdate) {

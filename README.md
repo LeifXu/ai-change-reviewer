@@ -163,7 +163,7 @@ Start capture 只登记会话并挂上监听，不会先读完整棵项目。某
 ./gradlew buildPlugin
 ```
 
-zip 位于 `build/distributions/`，当前文件名是 `ai-change-reviewer-0.5.0.zip`。
+zip 位于 `build/distributions/`，当前文件名是 `ai-change-reviewer-0.8.0.zip`。
 
 结构检查：
 

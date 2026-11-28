@@ -11,6 +11,7 @@ import com.intellij.openapi.util.SystemInfo
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.FileChange
 import dev.local.aichangereviewer.session.ReviewSessionService
+import dev.local.aichangereviewer.session.inReadAction
 
 /**
  * Applies one parsed turn to the open project whose base path or content root
@@ -71,13 +72,12 @@ internal object TurnCoordinator {
             }
             val base = project.basePath
             val roots = contentRoots(project)
-            val matched = candidates.any { cwd ->
-                ProjectAssociation.matches(cwd, base, roots, caseInsensitive)
-            }
-            if (!matched) {
+            val length = candidates.maxOfOrNull { cwd ->
+                ProjectAssociation.bestMatchLength(cwd, base, roots, caseInsensitive)
+            } ?: -1
+            if (length < 0) {
                 continue
             }
-            val length = (base?.length ?: 0).coerceAtLeast(roots.maxOfOrNull { it.length } ?: 0)
             if (length > bestLength) {
                 best = project
                 bestLength = length
@@ -92,7 +92,7 @@ internal object TurnCoordinator {
 
     private fun contentRoots(project: Project): List<String> {
         return try {
-            ReadAction.computeBlocking<List<String>, RuntimeException> {
+            inReadAction {
                 if (project.isDisposed) {
                     emptyList()
                 } else {

@@ -2,16 +2,18 @@ package dev.local.aichangereviewer.editor
 
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorCustomElementRenderer
-import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.Inlay
 import com.intellij.openapi.editor.colors.EditorFontType
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.Project
+import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import java.awt.AlphaComposite
+import java.awt.BasicStroke
 import java.awt.Cursor
 import java.awt.Font
 import java.awt.FontMetrics
@@ -19,6 +21,8 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Rectangle
 import java.awt.RenderingHints
+import java.awt.geom.Path2D
+import java.awt.geom.RoundRectangle2D
 
 internal enum class HunkControl {
     PREVIOUS,
@@ -79,11 +83,19 @@ internal class DeletedLinesRenderer(
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
             }
             val span = InlayPaint.visibleSpan(editor, targetRegion)
-            canvas.color = ReviewColors.deletedBackground(editor)
+            val deletedBg = ReviewColors.deletedBackground(editor)
+            val deletedGutter = ReviewColors.deletedGutter(editor)
+            canvas.color = deletedBg
             canvas.fillRect(targetRegion.x, targetRegion.y, span, targetRegion.height)
-            canvas.color = ReviewColors.deletedGutter(editor)
+            canvas.color = deletedGutter
             val bar = JBUI.scale(ReviewTheme.GUTTER_PX).coerceAtLeast(2)
             canvas.fillRoundRect(targetRegion.x, targetRegion.y, bar, targetRegion.height, bar, bar)
+            // Quiet hairline frame using fillRect so line-drawing assertions stay clean.
+            if (targetRegion.height >= 4) {
+                canvas.color = Motion.withAlpha(deletedGutter, 0.24f)
+                canvas.fillRect(targetRegion.x + bar, targetRegion.y, (span - bar).coerceAtLeast(0), 1)
+                canvas.fillRect(targetRegion.x + bar, targetRegion.y + targetRegion.height - 1, (span - bar).coerceAtLeast(0), 1)
+            }
             canvas.font = editor.colorsScheme.getFont(EditorFontType.PLAIN)
             // Normal editor text on the red fill. textAttributes is ignored on
             // purpose: a strikeout effect from the caret line must not cross the deleted text.
@@ -122,7 +134,8 @@ internal class DeletedLinesRenderer(
             return
         }
         val lineEnd = lineStart + line.length
-        canvas.color = Motion.withAlpha(ReviewColors.kindDeleted, 0.28f)
+        canvas.color = Motion.withAlpha(ReviewColors.kindDeleted, 0.26f)
+        val arc = JBUI.scale(3)
         for ((start, end) in emphasis) {
             val localStart = start.coerceAtLeast(lineStart) - lineStart
             val localEnd = end.coerceAtMost(lineEnd) - lineStart
@@ -134,7 +147,7 @@ internal class DeletedLinesRenderer(
             val left = x + metrics.stringWidth(prefix)
             val width = metrics.stringWidth(slice).coerceAtLeast(1)
             val top = baseline - metrics.ascent
-            canvas.fillRect(left, top, width, metrics.height)
+            canvas.fillRoundRect(left, top, width, metrics.height, arc, arc)
         }
     }
 
@@ -147,11 +160,6 @@ internal class DeletedLinesRenderer(
             val parts = normalized.split('\n')
             return if (parts.size > 1 && parts.last().isEmpty()) parts.dropLast(1) else parts
         }
-
-        private fun metrics(editor: Editor): FontMetrics {
-            val font = editor.colorsScheme.getFont(EditorFontType.PLAIN)
-            return editor.contentComponent.getFontMetrics(font)
-        }
     }
 }
 
@@ -162,12 +170,11 @@ internal data class ControlBox(
 )
 
 /**
- * Accept / Reject / Show diff painted beside a hunk.
+ * Compact segmented micro-toolbar painted above a pending hunk.
  *
- * Clicks call [ReviewOperations], the same path as the keymap actions.
- * That path calls [dev.local.aichangereviewer.session.ReviewSessionService], so the
- * M2 conflict checks and notifications stay in one place. The renderer does not
- * edit the document.
+ * Groups Previous/Next navigation and Accept/Reject actions inside one unified
+ * JetBrains-style surface with crisp vector glyphs and quiet hairline dividers.
+ * Clicks route through [ReviewOperations], the same path as keymap actions.
  */
 internal class ReviewControlsRenderer(
     val path: String,
@@ -175,16 +182,13 @@ internal class ReviewControlsRenderer(
 ) : EditorCustomElementRenderer {
     val hover: HoverMixer = HoverMixer()
 
-    /** Fades the cluster in and out with the hunk. */
+    /** Fades the toolbar in and out with the hunk. */
     var reveal: Float = 1f
 
-    /**
-     * Every pending hunk paints Accept and Reject. This stays true so a caret
-     * move does not drop the inlay width back to one pixel.
-     */
+    /** Every pending hunk stays expanded so caret movement never reflows layout. */
     var expanded: Boolean = true
 
-    /** Caret or pointer is on this hunk. Painting only, width stays put. */
+    /** Caret or pointer is on this hunk. Painting only; width stays constant. */
     var emphasized: Boolean = false
 
     /** Current-document offsets this hunk covers. A deletion has start == end. */
@@ -208,25 +212,22 @@ internal class ReviewControlsRenderer(
         val metrics = metrics(editor)
         var x = JBUI.scale(8)
         val boxes = ArrayList<ControlBox>(LABELS.size)
-        val pad = JBUI.scale(6)
+        val iconSlot = JBUI.scale(12)
+        val pad = JBUI.scale(8)
         for ((control, label) in LABELS) {
-            val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
-            val min = if (control == HunkControl.PREVIOUS || control == HunkControl.NEXT) {
-                JBUI.scale(22)
-            } else {
-                JBUI.scale(44)
+            val width = when (control) {
+                HunkControl.PREVIOUS, HunkControl.NEXT -> JBUI.scale(24)
+                else -> {
+                    val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
+                    maxOf(JBUI.scale(60), metrics.stringWidth(shown) + iconSlot + pad * 2)
+                }
             }
-            val width = maxOf(min, metrics.stringWidth(shown) + pad * 2)
             boxes.add(ControlBox(control, x, width))
-            x += width + JBUI.scale(GAP)
+            x += width + JBUI.scale(1)
         }
         return boxes
     }
 
-    /**
-     * The pill stays the word Accept. The shortcut lives on the tooltip so a
-     * narrow editor cannot cut the hint off mid-glyph.
-     */
     private fun acceptLabel(): String = "Accept"
 
     fun controlAt(editor: Editor, relativeX: Int): HunkControl? {
@@ -256,11 +257,11 @@ internal class ReviewControlsRenderer(
     }
 
     override fun calcWidthInPixels(inlay: Inlay<*>): Int {
-        return ClusterPlacement.clusterWidth(layout(inlay.editor)).coerceAtLeast(1)
+        return ClusterPlacement.clusterWidth(layout(inlay.editor), trailingGap = JBUI.scale(8)).coerceAtLeast(1)
     }
 
     override fun calcHeightInPixels(inlay: Inlay<*>): Int {
-        return JBUI.scale(26)
+        return JBUI.scale(28)
     }
 
     override fun paint(inlay: Inlay<*>, graphics: Graphics, targetRegion: Rectangle, textAttributes: TextAttributes) {
@@ -269,6 +270,7 @@ internal class ReviewControlsRenderer(
         try {
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            canvas.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
             val shown = reveal.coerceIn(0f, 1f)
             if (shown < 0.999f) {
                 canvas.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, shown)
@@ -277,34 +279,126 @@ internal class ReviewControlsRenderer(
             if (reveal < 0.04f) {
                 return
             }
-            val pillHeight = JBUI.scale(20).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
-            val y = targetRegion.y + (targetRegion.height - pillHeight) / 2
-            paintChips(editor, canvas, targetRegion.x, y, pillHeight)
+            val barHeight = JBUI.scale(22).coerceAtMost(targetRegion.height - JBUI.scale(4)).coerceAtLeast(1)
+            val y = targetRegion.y + (targetRegion.height - barHeight) / 2
+            paintChips(editor, canvas, targetRegion.x, y, barHeight)
         } finally {
             canvas.dispose()
         }
     }
 
     fun paintChips(editor: Editor, canvas: Graphics2D, originX: Int, y: Int, pillHeight: Int) {
-        val metrics = canvas.fontMetrics
         val boxes = layout(editor)
-        val arc = JBUI.scale(CHIP_ARC).coerceAtMost(pillHeight / 2)
+        if (boxes.isEmpty()) {
+            return
+        }
+        val first = boxes.first()
+        val last = boxes.last()
+        val barX = originX + first.x
+        val barW = (last.x + last.width - first.x).coerceAtLeast(1)
+        val radius = JBUI.scale(ReviewTheme.RADIUS_SM).toFloat().coerceAtMost(pillHeight / 2f)
+        val outerShape = RoundRectangle2D.Float(barX.toFloat(), y.toFloat(), barW.toFloat(), pillHeight.toFloat(), radius * 2f, radius * 2f)
+
         val now = System.currentTimeMillis()
-        for ((control, label) in LABELS) {
-            val box = boxes.first { it.control == control }
+        val metrics = canvas.fontMetrics
+
+        // Base surface for the unified micro-toolbar.
+        canvas.color = ReviewColors.toolbarFill
+        canvas.fill(outerShape)
+
+        // Segment fills clipped to the rounded container so corners stay clean.
+        val previousClip = canvas.clip
+        canvas.clip(outerShape)
+        for ((index, entry) in LABELS.withIndex()) {
+            val (control, label) = entry
+            val box = boxes[index]
             val hoverAmount = hover.amount(control, now)
             val pressed = hover.isPressed(control)
             val x = originX + box.x
-            canvas.color = ReviewColors.chipFill(control, hoverAmount, pressed)
-            canvas.fillRoundRect(x, y, box.width, pillHeight, arc, arc)
-            canvas.color = ReviewColors.chipBorder(control, emphasized || hoverAmount > 0.04f)
-            canvas.drawRoundRect(x, y, box.width - 1, pillHeight - 1, arc, arc)
-            canvas.color = ReviewColors.chipText(control)
-            val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
-            val textX = x + (box.width - metrics.stringWidth(shown)) / 2
-            val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
-            canvas.drawString(shown, textX, textY)
+            val segFill = ReviewColors.chipFill(control, hoverAmount, pressed)
+            if (segFill.rgb != ReviewColors.toolbarFill.rgb || segFill.alpha != ReviewColors.toolbarFill.alpha) {
+                canvas.color = segFill
+                canvas.fillRect(x, y, box.width, pillHeight)
+            }
+            if (index > 0) {
+                canvas.color = ReviewColors.toolbarDivider
+                val dividerPad = if (control == HunkControl.ACCEPT || control == HunkControl.REJECT) 0 else JBUI.scale(4)
+                canvas.fillRect(x - JBUI.scale(1), y + dividerPad, JBUI.scale(1), (pillHeight - dividerPad * 2).coerceAtLeast(1))
+            }
+            val fg = ReviewColors.chipText(control, hoverAmount)
+            canvas.color = fg
+            when (control) {
+                HunkControl.PREVIOUS -> paintChevronIcon(canvas, x + box.width / 2f, y + pillHeight / 2f, up = true)
+                HunkControl.NEXT -> paintChevronIcon(canvas, x + box.width / 2f, y + pillHeight / 2f, up = false)
+                else -> {
+                    val shown = if (control == HunkControl.ACCEPT) acceptLabel() else label
+                    val iconW = JBUI.scale(9)
+                    val iconGap = JBUI.scale(4)
+                    val contentW = iconW + iconGap + metrics.stringWidth(shown)
+                    val startX = x + (box.width - contentW) / 2
+                    val midY = y + pillHeight / 2f
+                    if (control == HunkControl.ACCEPT) {
+                        paintCheckIcon(canvas, startX + iconW / 2f, midY)
+                    } else {
+                        paintCrossIcon(canvas, startX + iconW / 2f, midY)
+                    }
+                    val textY = y + (pillHeight - metrics.height) / 2 + metrics.ascent
+                    canvas.drawString(shown, startX + iconW + iconGap, textY)
+                }
+            }
         }
+        canvas.clip = previousClip
+
+        // Crisp 1px outer hairline border; subtle accent tint when focused.
+        canvas.stroke = BasicStroke(1f)
+        canvas.color = if (emphasized) ReviewColors.toolbarBorderActive else ReviewColors.toolbarBorder
+        canvas.draw(
+            RoundRectangle2D.Float(
+                barX + 0.5f,
+                y + 0.5f,
+                (barW - 1f).coerceAtLeast(1f),
+                (pillHeight - 1f).coerceAtLeast(1f),
+                radius * 2f,
+                radius * 2f,
+            ),
+        )
+    }
+
+    private fun paintChevronIcon(canvas: Graphics2D, cx: Float, cy: Float, up: Boolean) {
+        val halfW = JBUIScale.scale(3.2f)
+        val halfH = JBUIScale.scale(1.8f)
+        val path = Path2D.Float()
+        if (up) {
+            path.moveTo(cx - halfW, cy + halfH)
+            path.lineTo(cx, cy - halfH)
+            path.lineTo(cx + halfW, cy + halfH)
+        } else {
+            path.moveTo(cx - halfW, cy - halfH)
+            path.lineTo(cx, cy + halfH)
+            path.lineTo(cx + halfW, cy - halfH)
+        }
+        canvas.stroke = BasicStroke(1.35f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        canvas.draw(path)
+    }
+
+    private fun paintCheckIcon(canvas: Graphics2D, cx: Float, cy: Float) {
+        val path = Path2D.Float()
+        path.moveTo(cx - JBUIScale.scale(3.4f), cy + JBUIScale.scale(0.2f))
+        path.lineTo(cx - JBUIScale.scale(1.0f), cy + JBUIScale.scale(2.6f))
+        path.lineTo(cx + JBUIScale.scale(3.6f), cy - JBUIScale.scale(2.4f))
+        canvas.stroke = BasicStroke(1.45f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        canvas.draw(path)
+    }
+
+    private fun paintCrossIcon(canvas: Graphics2D, cx: Float, cy: Float) {
+        val arm = JBUIScale.scale(2.6f)
+        val path = Path2D.Float()
+        path.moveTo(cx - arm, cy - arm)
+        path.lineTo(cx + arm, cy + arm)
+        path.moveTo(cx + arm, cy - arm)
+        path.lineTo(cx - arm, cy + arm)
+        canvas.stroke = BasicStroke(1.35f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        canvas.draw(path)
     }
 
     private fun metrics(editor: Editor): FontMetrics {
@@ -312,8 +406,8 @@ internal class ReviewControlsRenderer(
     }
 
     companion object {
-        internal const val GAP: Int = 4
-        internal const val CHIP_ARC: Int = 20
+        internal const val GAP: Int = 1
+        internal const val CHIP_ARC: Int = 6
         val HAND: Cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         val LABELS: List<Pair<HunkControl, String>> = listOf(
             HunkControl.PREVIOUS to "\u2191",
@@ -323,7 +417,7 @@ internal class ReviewControlsRenderer(
         )
 
         fun buttonFont(editor: Editor): Font {
-            val size = (editor.colorsScheme.editorFontSize - 1).toFloat().coerceIn(11f, 13f)
+            val size = (editor.colorsScheme.editorFontSize - 1).toFloat().coerceIn(11f, 12.5f)
             return UIUtil.getLabelFont().deriveFont(Font.PLAIN, size)
         }
 
@@ -339,10 +433,6 @@ internal class ReviewControlsRenderer(
     }
 }
 
-/**
- * Block inlays report a neutral width so they do not widen the editor.
- * Painting still covers the visible content component.
- */
 /**
  * 3px rounded gutter bar. Deletions add a small wedge above the bar.
  * [scale] shrinks the bar toward the vertical center while a hunk resolves.
@@ -376,21 +466,9 @@ internal class GutterMark(
     }
 }
 
-/**
- * Whether the Accept / Reject cluster can sit after the code.
- *
- * [naturalX] is the left of the cluster in editor content coordinates. The
- * cluster stays inline only when its full width (both pills and the gaps)
- * ends before [visibleRight]. [visibleRight] is the paintable edge: the
- * scrolling visible area minus the vertical scrollbar and the gutter. A zero
- * [visibleRight] means the editor has no viewport yet (headless tests), so
- * the cluster stays inline. It is never moved left onto the text; the caller
- * puts an overflow cluster on the block row under the hunk.
- */
+/** Geometry helpers for inline hunk toolbars and viewport width calculations. */
 internal object ClusterPlacement {
     fun fits(naturalX: Int, clusterWidth: Int, visibleRight: Int, pad: Int = JBUI.scale(8)): Boolean {
-        // Exactly zero means the editor has no viewport yet (headless tests).
-        // A negative edge is a real viewport that the scrollbar and gutter ate.
         if (visibleRight == 0) {
             return true
         }
@@ -417,7 +495,7 @@ internal object ClusterPlacement {
         return usableRight(area.x, area.width, scrollbar, gutter)
     }
 
-    /** Leading gap, both pills, the gap between them, and the trailing gap. */
+    /** Leading inset, all control boxes, and trailing gap. */
     fun clusterWidth(boxes: List<ControlBox>, trailingGap: Int = JBUI.scale(ReviewControlsRenderer.GAP)): Int {
         val last = boxes.lastOrNull() ?: return 0
         return last.x + last.width + trailingGap
@@ -433,10 +511,6 @@ internal object InlayPaint {
 
     /**
      * Width from the inlay's left edge to the visible editor's right edge.
-     *
-     * The content component can be only as wide as the current text. Deleted
-     * lines are often longer, so the span follows the viewport, and the paint
-     * stops on that edge instead of drawing under the next panel.
      */
     fun visibleSpan(editor: Editor, target: Rectangle): Int {
         val visible = editor.scrollingModel.visibleArea

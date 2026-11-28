@@ -115,6 +115,19 @@ class ExternalSignalTest {
                 caseInsensitive = false,
             ),
         )
+        val parentLen = ProjectAssociation.bestMatchLength(
+            "/work/app/src",
+            "/work",
+            listOf("/work/very/long/unrelated/subproject"),
+            caseInsensitive = false,
+        )
+        val nestedLen = ProjectAssociation.bestMatchLength(
+            "/work/app/src",
+            "/work/app",
+            emptyList(),
+            caseInsensitive = false,
+        )
+        assertTrue("Expected nested project match ($nestedLen) > parent match ($parentLen)", nestedLen > parentLen)
     }
 
     @Test

@@ -94,8 +94,9 @@ internal class CaptureWatcher(
         if (!filter.accepts(file)) {
             return
         }
-        model.noteUserEdit(file.path, document.text)
-        if (model.applyContent(file.path, textContent(document.text), System.currentTimeMillis())) {
+        val normalized = textContent(document.text)
+        model.noteUserEdit(file.path, normalized.text)
+        if (model.applyContent(file.path, normalized, System.currentTimeMillis())) {
             onActivity()
         }
     }
@@ -284,7 +285,7 @@ internal class CaptureWatcher(
         val fromVfs = if (file.isValid) {
             inRead {
                 try {
-                    textContent(VfsUtilCore.loadText(file).toString())
+                    textContent(VfsUtilCore.loadText(file))
                 } catch (failure: IOException) {
                     log.debug("Unable to read ${file.path} from VFS", failure)
                     null
@@ -345,13 +346,7 @@ internal class CaptureWatcher(
         }
     }
 
-    private fun <T> inRead(block: () -> T): T {
-        val application = ApplicationManager.getApplication()
-        if (application.isReadAccessAllowed) {
-            return block()
-        }
-        return ReadAction.computeBlocking<T, RuntimeException> { block() }
-    }
+    private fun <T> inRead(block: () -> T): T = inReadAction(block)
 
     companion object {
         private val log = logger<CaptureWatcher>()

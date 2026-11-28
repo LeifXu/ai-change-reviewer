@@ -7,10 +7,13 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.project.Project
-import java.awt.GridLayout
+import java.awt.BorderLayout
+import javax.swing.Box
+import javax.swing.BoxLayout
 import javax.swing.JCheckBox
 import javax.swing.JComponent
 import javax.swing.JPanel
+import com.intellij.util.ui.JBUI
 
 /**
  * Per-project switches. Stored in the project's `.idea` directory.
@@ -61,16 +64,29 @@ class ReviewSettingsConfigurable(private val project: Project) : Configurable {
     override fun getDisplayName(): String = "AI Change Reviewer"
 
     override fun createComponent(): JComponent {
-        val auto = JCheckBox("Auto-start capture when the project opens")
-        val notify = JCheckBox("Notify when external changes are detected during capture")
-        val animations = JCheckBox("Enable animations")
+        val auto = JCheckBox("Auto-start capture when the project opens").apply {
+            alignmentX = JComponent.LEFT_ALIGNMENT
+        }
+        val notify = JCheckBox("Notify when external changes are detected during capture").apply {
+            alignmentX = JComponent.LEFT_ALIGNMENT
+        }
+        val animations = JCheckBox("Enable animations").apply {
+            alignmentX = JComponent.LEFT_ALIGNMENT
+        }
         autoBox = auto
         notifyBox = notify
         animationBox = animations
-        return JPanel(GridLayout(0, 1)).apply {
+        val stack = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = JBUI.Borders.empty(4, 0)
             add(auto)
+            add(Box.createVerticalStrut(JBUI.scale(8)))
             add(notify)
+            add(Box.createVerticalStrut(JBUI.scale(8)))
             add(animations)
+        }
+        return JPanel(BorderLayout()).apply {
+            add(stack, BorderLayout.NORTH)
         }
     }
 

@@ -11,6 +11,14 @@ import dev.local.aichangereviewer.session.PathKeys
  */
 internal object ProjectAssociation {
     fun matches(cwd: String, basePath: String?, contentRoots: List<String>, caseInsensitive: Boolean): Boolean {
+        return bestMatchLength(cwd, basePath, contentRoots, caseInsensitive) >= 0
+    }
+
+    /**
+     * Length of the most specific normalized root (project base path or content root)
+     * that matches [cwd], or `-1` when none matches.
+     */
+    fun bestMatchLength(cwd: String, basePath: String?, contentRoots: List<String>, caseInsensitive: Boolean): Int {
         val candidates = candidatePaths(cwd, distro = null)
         val roots = buildList {
             if (!basePath.isNullOrBlank()) {
@@ -18,9 +26,18 @@ internal object ProjectAssociation {
             }
             addAll(contentRoots)
         }
-        return candidates.any { candidate ->
-            roots.any { root -> sameTree(candidate, root, caseInsensitive) }
+        var best = -1
+        for (candidate in candidates) {
+            for (root in roots) {
+                if (sameTree(candidate, root, caseInsensitive)) {
+                    val length = normalize(root).length
+                    if (length > best) {
+                        best = length
+                    }
+                }
+            }
         }
+        return best
     }
 
     fun candidatePaths(cwd: String, distro: String?): List<String> {

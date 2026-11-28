@@ -3,8 +3,10 @@ package dev.local.aichangereviewer.session
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.FileTypeRegistry
+import com.intellij.openapi.fileTypes.UnknownFileType
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
@@ -40,7 +42,10 @@ internal class ChangeFilter(
             if (file.length > maxBytes()) {
                 return@inRead false
             }
-            structural.computeIfAbsent(file.path) { computeStructural(file) } && vcsAllows(file)
+            if (isUnprobedEmptyUnknown(file)) {
+                return@inRead computeStructural(file, allowUnknownEmpty = true) && vcsAllows(file)
+            }
+            structural.computeIfAbsent(file.path) { computeStructural(file, allowUnknownEmpty = false) } && vcsAllows(file)
         }
     }
 
@@ -52,7 +57,7 @@ internal class ChangeFilter(
         if (childName.isBlank()) {
             return false
         }
-        if (FileTypeRegistry.getInstance().getFileTypeByFileName(childName).isBinary) {
+        if (isKnownBinary(FileTypeRegistry.getInstance().getFileTypeByFileName(childName))) {
             return false
         }
         if (FileTypeManager.getInstance().isFileIgnored(childName)) {
@@ -86,7 +91,7 @@ internal class ChangeFilter(
         if (name.isBlank()) {
             return false
         }
-        if (FileTypeRegistry.getInstance().getFileTypeByFileName(name).isBinary) {
+        if (isKnownBinary(FileTypeRegistry.getInstance().getFileTypeByFileName(name))) {
             return false
         }
         if (FileTypeManager.getInstance().isFileIgnored(name)) {
@@ -112,11 +117,12 @@ internal class ChangeFilter(
         }
     }
 
-    private fun computeStructural(file: VirtualFile): Boolean {
+    private fun computeStructural(file: VirtualFile, allowUnknownEmpty: Boolean): Boolean {
         if (isInsideExcludedDirectory(file)) {
             return false
         }
-        if (file.fileType.isBinary) {
+        val type = file.fileType
+        if (type.isBinary && !(allowUnknownEmpty && isUnknown(type))) {
             return false
         }
         val index = ProjectFileIndex.getInstance(project)
@@ -126,21 +132,30 @@ internal class ChangeFilter(
         return !FileTypeRegistry.getInstance().isFileIgnored(file)
     }
 
+    private fun isKnownBinary(type: FileType): Boolean = type.isBinary && !isUnknown(type)
+
+    private fun isUnknown(type: FileType): Boolean = type is UnknownFileType || type.name == "UNKNOWN"
+
+    private fun isUnprobedEmptyUnknown(file: VirtualFile): Boolean = file.length == 0L && isUnknown(file.fileType)
+
     /**
-     * False when Version Control says the path is ignored, or when that answer is
-     * not ready yet. A "not ignored" result from a scan that has not finished
-     * would be cached and would let gitignored files into the session.
+     * False when Version Control says the path is ignored. Checked outside
+     * [structural] so an early non-ignored result is never permanently cached.
+     *
+     * Does not reject files solely because [ChangeListManager.isInUpdate] is
+     * true: VFS refreshes routinely trigger a VCS update, and rejecting active
+     * files during that window would blacklist legitimate tracked edits.
      */
     private fun vcsAllows(file: VirtualFile): Boolean {
-        return vcsIgnored(ChangeListManager.getInstance(project)) { manager ->
+        return !vcsIgnored(ChangeListManager.getInstance(project)) { manager ->
             manager.isIgnoredFile(file)
-        } == false
+        }
     }
 
     private fun vcsAllows(path: String): Boolean {
-        return vcsIgnored(ChangeListManager.getInstance(project)) { manager ->
+        return !vcsIgnored(ChangeListManager.getInstance(project)) { manager ->
             manager.isIgnoredFile(VcsUtil.getFilePath(path, false))
-        } == false
+        }
     }
 
     private fun childPath(parent: VirtualFile, childName: String): String {
@@ -150,17 +165,14 @@ internal class ChangeFilter(
     private fun vcsIgnored(
         manager: ChangeListManager,
         ignored: (ChangeListManager) -> Boolean,
-    ): Boolean? {
-        if (manager.isInUpdate) {
-            return null
-        }
+    ): Boolean {
         return try {
             ignored(manager)
         } catch (cancelled: ProcessCanceledException) {
             throw cancelled
         } catch (failure: Exception) {
             log.debug("Ignored-file check failed", failure)
-            null
+            false
         }
     }
 
@@ -189,13 +201,7 @@ internal class ChangeFilter(
         return false
     }
 
-    private fun <T> inRead(block: () -> T): T {
-        val application = ApplicationManager.getApplication()
-        if (application.isReadAccessAllowed) {
-            return block()
-        }
-        return ReadAction.computeBlocking<T, RuntimeException> { block() }
-    }
+    private fun <T> inRead(block: () -> T): T = inReadAction(block)
 
     companion object {
         const val DEFAULT_MAX_FILE_BYTES: Long = 1024L * 1024L

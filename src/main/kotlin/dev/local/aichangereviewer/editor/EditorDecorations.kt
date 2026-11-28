@@ -11,6 +11,7 @@ import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.util.Disposer
+import com.intellij.ui.EditorNotifications
 import dev.local.aichangereviewer.session.FileChange
 import dev.local.aichangereviewer.session.HunkKind
 import dev.local.aichangereviewer.session.ReviewHunk
@@ -42,9 +43,11 @@ internal class EditorDecorations(
     private val timer = Timer(Motion.FRAME_MS) { tick(System.currentTimeMillis()) }
     private var pointerRenderer: ReviewControlsRenderer? = null
     private var hoverOffset: Int? = null
+    private var lastBannerHunkId: String? = null
     private val caretListener = object : CaretListener {
         override fun caretPositionChanged(event: CaretEvent) {
             updateFocus()
+            syncBannerOnCaret()
         }
     }
 
@@ -142,6 +145,27 @@ internal class EditorDecorations(
                 mark.renderer.emphasized = focused
                 repaintControls(mark.renderer)
             }
+        }
+    }
+
+    private fun syncBannerOnCaret() {
+        if (disposed || editor.isDisposed || controlMarks.isEmpty()) {
+            return
+        }
+        val project = editor.project ?: return
+        if (project.isDisposed) {
+            return
+        }
+        val offset = editor.caretModel.offset
+        val activeId = controlMarks.firstOrNull { it.renderer.covers(editor, offset) }?.hunkId
+            ?: controlMarks.firstOrNull { it.renderer.anchorStart >= offset }?.hunkId
+            ?: controlMarks.lastOrNull()?.hunkId
+        if (activeId == lastBannerHunkId) {
+            return
+        }
+        lastBannerHunkId = activeId
+        editor.virtualFile?.let { file ->
+            EditorNotifications.getInstance(project).updateNotifications(file)
         }
     }
 
@@ -782,7 +806,8 @@ internal class EditorDecorations(
             attributes.backgroundColor = if (opacity >= 0.999f && flash <= 0.001f) {
                 base
             } else {
-                Motion.withAlpha(Motion.mix(base, ReviewColors.flashToward, (flash * 0.65f).coerceIn(0f, 1f)), opacity)
+                val flashed = Motion.mix(base, ReviewColors.flashToward, (flash * 0.55f).coerceIn(0f, 1f))
+                ReviewColors.opaqueTint(flashed, editor.colorsScheme.defaultBackground, opacity)
             }
             val highlighter = slot.highlighter
             if (highlighter != null && highlighter.isValid) {
