@@ -23,7 +23,7 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.HyperlinkLabel
 import dev.local.aichangereviewer.actions.ReviewActionIds
 import dev.local.aichangereviewer.editor.EditorReviewHost
-import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
+import dev.local.aichangereviewer.toolwindow.ReviewToolWindowPanel
 import dev.local.aichangereviewer.editor.ReviewOperations
 import dev.local.aichangereviewer.session.ChangeFilter
 import dev.local.aichangereviewer.session.ReviewResult
@@ -218,19 +218,15 @@ class ReviewActionsTest : BasePlatformTestCase() {
         assertEquals(afterManual, document.text)
     }
 
-    fun testBannerAcceptFileUsesTheSharedOperation() {
+    fun testToolWindowAcceptFileUsesTheSharedOperation() {
         val file = file("src/banner-action.txt", "alpha\nkeep\nbeta\n")
         val service = project.service<ReviewSessionService>()
         service.startCapture()
         edit(file, "ALPHA\nkeep\nBETA\n")
         val editor = open(file)
-        val selected = FileEditorManager.getInstance(project).getSelectedEditor(file)
-        assertNotNull(selected)
-        val banner = ReviewEditorBannerProvider.banner(project, file, selected!!)
-        assertNotNull(banner)
-        val link = findLink(banner!!, "Accept file")
-        assertNotNull(link)
-        link!!.doClick()
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
+        panel.acceptListedFile(0)
         assertTrue(service.changes.none { it.path == file.path && it.hunks.isNotEmpty() })
         assertTrue(editor.document.text.contains("ALPHA"))
     }
@@ -287,13 +283,13 @@ class ReviewActionsTest : BasePlatformTestCase() {
         return editor!!
     }
 
-    private fun findLink(root: Component, text: String): HyperlinkLabel? {
-        if (root is HyperlinkLabel && root.text == text) {
+    private fun findButton(root: Component, text: String): javax.swing.AbstractButton? {
+        if (root is javax.swing.AbstractButton && root.text == text) {
             return root
         }
         if (root is Container) {
             for (child in root.components) {
-                val found = findLink(child, text)
+                val found = findButton(child, text)
                 if (found != null) {
                     return found
                 }

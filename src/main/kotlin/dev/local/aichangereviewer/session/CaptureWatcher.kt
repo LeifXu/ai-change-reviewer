@@ -74,7 +74,7 @@ internal class CaptureWatcher(
             return
         }
         val file = trackableFile(event.document) ?: return
-        model.rememberBaseline(file.path, FileContent.Text(event.document.text))
+        model.rememberBaseline(file.path, textContent(event.document.text))
     }
 
     override fun documentChanged(event: DocumentEvent) {
@@ -95,7 +95,7 @@ internal class CaptureWatcher(
             return
         }
         model.noteUserEdit(file.path, document.text)
-        if (model.applyContent(file.path, FileContent.Text(document.text), System.currentTimeMillis())) {
+        if (model.applyContent(file.path, textContent(document.text), System.currentTimeMillis())) {
             onActivity()
         }
     }
@@ -209,7 +209,7 @@ internal class CaptureWatcher(
         if (document.textLength.toLong() > maxBytes()) {
             return null
         }
-        return FileContent.Text(document.text)
+        return textContent(document.text)
     }
 
     private fun markDeletedTree(directoryPath: String): Boolean {
@@ -272,7 +272,7 @@ internal class CaptureWatcher(
             if (unsaved.textLength.toLong() > maxBytes()) {
                 return null
             }
-            return FileContent.Text(unsaved.text)
+            return textContent(unsaved.text)
         }
         return readText(file)
     }
@@ -284,7 +284,7 @@ internal class CaptureWatcher(
         val fromVfs = if (file.isValid) {
             inRead {
                 try {
-                    FileContent.Text(VfsUtilCore.loadText(file))
+                    textContent(VfsUtilCore.loadText(file).toString())
                 } catch (failure: IOException) {
                     log.debug("Unable to read ${file.path} from VFS", failure)
                     null
@@ -301,13 +301,15 @@ internal class CaptureWatcher(
         return readLocalFile(file.path)
     }
 
+    private fun textContent(raw: String): FileContent.Text = FileContent.Text(ReviewText.normalize(raw))
+
     private fun readLocalFile(path: String): FileContent? {
         val io = File(path)
         if (!io.isFile || io.length() > maxBytes()) {
             return null
         }
         return try {
-            FileContent.Text(io.readText())
+            textContent(io.readText())
         } catch (failure: IOException) {
             log.debug("Unable to read $path from disk", failure)
             null

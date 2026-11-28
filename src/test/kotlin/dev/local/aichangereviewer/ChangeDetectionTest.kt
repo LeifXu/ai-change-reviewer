@@ -213,7 +213,7 @@ class ChangeDetectionTest : BasePlatformTestCase() {
 
     fun testExcludedPathsAndFilesOutsideTheProjectAreIgnored() {
         val kept = localFile("src/kept.txt", "keep")
-        val ignored = listOf(".git", ".idea", "build", "out", ".gradle", "node_modules", "vendor").map { dir ->
+        val ignored = listOf(".git", ".idea", "build", "out", ".gradle", "node_modules", "target", "vendor").map { dir ->
             localFile("$dir/skip.txt", "secret")
         }
         val outside = File(System.getProperty("java.io.tmpdir"), "acr-m1-${System.nanoTime()}.txt")

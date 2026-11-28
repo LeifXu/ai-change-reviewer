@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.util.Computable
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -107,7 +108,11 @@ internal class HunkActions(
                     aborted = REGION_MISMATCH
                     return@Runnable
                 }
-                document.replaceString(fresh.startOffset2, fresh.endOffset2, fresh.baselineText)
+                document.replaceString(
+                    fresh.startOffset2,
+                    fresh.endOffset2,
+                    ReviewText.normalize(fresh.baselineText),
+                )
             }, *psiArray(psi))
             if (aborted == null) {
                 model.syncContent(path, FileContent.Text(document.text), System.currentTimeMillis())
@@ -198,7 +203,7 @@ internal class HunkActions(
                     aborted = "The deleted file could not be restored. Nothing was changed."
                     return@Runnable
                 }
-                document.setText(text)
+                document.setText(ReviewText.normalize(text))
                 restored = document.text
             })
             val restoredText = restored
@@ -359,10 +364,10 @@ internal class HunkActions(
         return inRead {
             val document = FileDocumentManager.getInstance().getDocument(file)
             if (document != null) {
-                FileContent.Text(document.text)
+                FileContent.Text(ReviewText.normalize(document.text))
             } else {
                 try {
-                    FileContent.Text(VfsUtilCore.loadText(file))
+                    FileContent.Text(ReviewText.normalize(VfsUtilCore.loadText(file).toString()))
                 } catch (_: IOException) {
                     FileContent.Absent
                 }
@@ -382,6 +387,11 @@ internal class HunkActions(
         val application = ApplicationManager.getApplication()
         if (application.isReadAccessAllowed) {
             return block()
+        }
+        // computeBlocking asserts a background thread. A Reject click runs on the EDT,
+        // and calling it there is reported as an IDE error.
+        if (application.isDispatchThread) {
+            return application.runReadAction(Computable { block() })
         }
         return ReadAction.computeBlocking<T, RuntimeException> { block() }
     }

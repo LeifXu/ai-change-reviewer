@@ -1,5 +1,6 @@
 package dev.local.aichangereviewer
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.command.undo.UndoManager
@@ -10,6 +11,7 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -116,8 +118,14 @@ class HunkReviewTest : BasePlatformTestCase() {
 
     fun testCrlfAndTrailingNewline() {
         val crlf = HunkComputer.compute("left\r\nkeep\r\n", "left\nkeep\r\n")
-        assertFalse(crlf.isEmpty())
-        assertEquals(crlf.map { it.id }, HunkComputer.compute("left\r\nkeep\r\n", "left\nkeep\r\n").map { it.id })
+        assertTrue(crlf.isEmpty())
+        val bom = HunkComputer.compute("\uFEFFleft\nkeep\n", "left\nkeep\n")
+        assertTrue(bom.isEmpty())
+        val edited = HunkComputer.compute("left\r\nkeep\r\n", "left\r\nKEEP\r\n")
+        assertEquals(1, edited.size)
+        assertFalse(edited.single().baselineText.contains('\r') || edited.single().currentText.contains('\r'))
+        assertTrue(edited.single().currentText.contains("KEEP"))
+        assertFalse(edited.single().baselineText.contains("left"))
 
         val trailing = HunkComputer.compute("hello\n", "hello")
         assertFalse(trailing.isEmpty())
@@ -217,6 +225,78 @@ class HunkReviewTest : BasePlatformTestCase() {
         assertEquals(0, result.applied)
         assertTrue((result as ReviewResult.Conflict).message.contains("conflict.txt"))
         assertEquals(afterManual, document.text)
+    }
+
+    fun testRejectExternalPythonFileDoesNotLogIdeErrors() {
+        val original = "from contextlib import asynccontextmanager\n\n@asynccontextmanager\nasync def lifespan(app):\n    yield\n"
+        val updated = original.replace("yield", "yield\n    app.state.ready = True")
+        val logged = ArrayList<String>()
+        val processor = object : LoggedErrorProcessor() {
+            override fun processError(
+                category: String,
+                message: String,
+                details: Array<String>,
+                t: Throwable?,
+            ): Set<LoggedErrorProcessor.Action> {
+                logged.add(buildString {
+                    append(category)
+                    append(": ")
+                    append(message)
+                    if (t != null) {
+                        append('\n')
+                        append(t.stackTraceToString().lineSequence().take(6).joinToString("\n"))
+                    }
+                })
+                return LoggedErrorProcessor.Action.NONE
+            }
+        }
+        LoggedErrorProcessor.executeWith(processor, com.intellij.util.ThrowableRunnable<RuntimeException> {
+            val closedFile = localBytes("app/core/closed.py", original.replace("\n", "\r\n").toByteArray())
+            val openFile = localBytes("app/core/lifespan.py", original.replace("\n", "\r\n").toByteArray())
+            val editor = FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, openFile, 0), true)
+            assertNotNull(editor)
+            service().startCapture()
+            File(closedFile.path).writeBytes(updated.replace("\n", "\r\n").toByteArray())
+            File(openFile.path).writeBytes(updated.replace("\n", "\r\n").toByteArray())
+            writeVfs {
+                closedFile.refresh(false, false)
+                openFile.refresh(false, false)
+            }
+            service().requestExternalRefresh()
+            val deadline = System.currentTimeMillis() + 15_000
+            while (
+                listOf(closedFile, openFile).any { file -> service().changes.none { it.path == file.path } } &&
+                System.currentTimeMillis() < deadline
+            ) {
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                Thread.sleep(20)
+            }
+            for (file in listOf(closedFile, openFile)) {
+                val change = service().changes.single { it.path == file.path }
+                assertTrue(describe(change.hunks), change.hunks.size == 1)
+                val hunk = change.hunks.single()
+                assertFalse(hunk.baselineText.contains('\r') || hunk.currentText.contains('\r'))
+                assertTrue(hunk.currentText.contains("ready"))
+                assertFalse(hunk.baselineText.contains("asynccontextmanager"))
+                val panel = ReviewToolWindowPanel(project)
+                disposeOnTearDown(panel)
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                var result: ReviewResult = ReviewResult.Conflict(0, "not run")
+                ReadAction.run<RuntimeException> {
+                    result = when (file) {
+                        closedFile -> service().rejectFile(file.path)
+                        else -> service().rejectHunk(file.path, hunk.id)
+                    }
+                }
+                assertTrue(result.toString(), result is ReviewResult.Applied)
+            }
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertFalse(editor!!.document.text.contains("ready"))
+            assertFalse(editor.document.text.contains('\r'))
+            assertTrue(service().changes.none { it.path == openFile.path && it.hunks.isNotEmpty() })
+            assertTrue(service().changes.none { it.path == closedFile.path && it.hunks.isNotEmpty() })
+        })
+        assertTrue(logged.joinToString("\n"), logged.isEmpty())
     }
 
     fun testRejectIsUndoable() {
@@ -405,6 +485,21 @@ class HunkReviewTest : BasePlatformTestCase() {
         }
         localRoot = root
         return root
+    }
+
+    private fun localBytes(relative: String, bytes: ByteArray): VirtualFile {
+        val ioRoot = localIoRoot ?: run {
+            ensureLocalRoot()
+            localIoRoot!!
+        }
+        val io = File(ioRoot, relative)
+        io.parentFile.mkdirs()
+        io.writeBytes(bytes)
+        return WriteAction.compute<VirtualFile, Throwable> {
+            val found = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(io)
+            assertNotNull("VFS did not see ${io.path}", found)
+            found!!
+        }
     }
 
     private fun localFile(relative: String, text: String): VirtualFile {

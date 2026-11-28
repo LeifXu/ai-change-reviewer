@@ -10,7 +10,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vcs.changes.ChangeListManager
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.vcsUtil.VcsUtil
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -38,7 +40,7 @@ internal class ChangeFilter(
             if (file.length > maxBytes()) {
                 return@inRead false
             }
-            structural.computeIfAbsent(file.path) { computeStructural(file) }
+            structural.computeIfAbsent(file.path) { computeStructural(file) } && vcsAllows(file)
         }
     }
 
@@ -64,7 +66,10 @@ internal class ChangeFilter(
                 return@inRead false
             }
             val index = ProjectFileIndex.getInstance(project)
-            index.isInContent(parent) && !index.isExcluded(parent) && !index.isUnderIgnored(parent)
+            if (!index.isInContent(parent) || index.isExcluded(parent) || index.isUnderIgnored(parent)) {
+                return@inRead false
+            }
+            vcsAllows(parent) && vcsAllows(childPath(parent, childName))
         }
     }
 
@@ -96,7 +101,14 @@ internal class ChangeFilter(
             val roots = ProjectRootManager.getInstance(project).contentRoots.map { it.path.trimEnd('/') }
             val root = roots.firstOrNull { candidate -> normalized.startsWith("$candidate/") } ?: return@inRead false
             val directories = normalized.removePrefix("$root/").split('/').dropLast(1)
-            directories.none { dir -> EXCLUDED_DIR_NAMES.any { it.equals(dir, ignoreCase = true) } }
+            if (directories.any { dir -> EXCLUDED_DIR_NAMES.any { it.equals(dir, ignoreCase = true) } }) {
+                return@inRead false
+            }
+            val existing = LocalFileSystem.getInstance().findFileByPath(normalized)
+            if (existing != null) {
+                return@inRead vcsAllows(existing)
+            }
+            vcsAllows(normalized)
         }
     }
 
@@ -111,20 +123,44 @@ internal class ChangeFilter(
         if (!index.isInContent(file) || index.isExcluded(file) || index.isUnderIgnored(file)) {
             return false
         }
-        if (FileTypeRegistry.getInstance().isFileIgnored(file)) {
-            return false
-        }
-        return !isVcsIgnored(file)
+        return !FileTypeRegistry.getInstance().isFileIgnored(file)
     }
 
-    private fun isVcsIgnored(file: VirtualFile): Boolean {
+    /**
+     * False when Version Control says the path is ignored, or when that answer is
+     * not ready yet. A "not ignored" result from a scan that has not finished
+     * would be cached and would let gitignored files into the session.
+     */
+    private fun vcsAllows(file: VirtualFile): Boolean {
+        return vcsIgnored(ChangeListManager.getInstance(project)) { manager ->
+            manager.isIgnoredFile(file)
+        } == false
+    }
+
+    private fun vcsAllows(path: String): Boolean {
+        return vcsIgnored(ChangeListManager.getInstance(project)) { manager ->
+            manager.isIgnoredFile(VcsUtil.getFilePath(path, false))
+        } == false
+    }
+
+    private fun childPath(parent: VirtualFile, childName: String): String {
+        return parent.path.trimEnd('/', '\\') + "/" + childName
+    }
+
+    private fun vcsIgnored(
+        manager: ChangeListManager,
+        ignored: (ChangeListManager) -> Boolean,
+    ): Boolean? {
+        if (manager.isInUpdate) {
+            return null
+        }
         return try {
-            ChangeListManager.getInstance(project).isIgnoredFile(file)
+            ignored(manager)
         } catch (cancelled: ProcessCanceledException) {
             throw cancelled
         } catch (failure: Exception) {
-            log.debug("Ignored-file check failed for ${file.path}", failure)
-            false
+            log.debug("Ignored-file check failed", failure)
+            null
         }
     }
 
@@ -171,6 +207,7 @@ internal class ChangeFilter(
             "build",
             "out",
             "node_modules",
+            "target",
             "vendor",
         )
 

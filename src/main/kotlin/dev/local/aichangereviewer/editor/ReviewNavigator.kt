@@ -9,6 +9,7 @@ import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.project.Project
+import com.intellij.ui.EditorNotifications
 import com.intellij.openapi.vfs.VirtualFile
 import dev.local.aichangereviewer.session.CaptureState
 import dev.local.aichangereviewer.session.ReviewSessionService
@@ -137,6 +138,6 @@ internal object ReviewNavigator {
         }
         scrolling.scrollTo(LogicalPosition(landed.line, 0), ScrollType.CENTER)
         project.service<EditorReviewHost>().pulse(opened, location.hunk.id)
-        ReviewToolbarHost.refreshOpen(project)
+        opened.virtualFile?.let { EditorNotifications.getInstance(project).updateNotifications(it) }
     }
 }

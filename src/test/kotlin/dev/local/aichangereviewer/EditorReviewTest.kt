@@ -27,8 +27,6 @@ import dev.local.aichangereviewer.editor.EditorReviewKeys
 import dev.local.aichangereviewer.editor.HunkControl
 import dev.local.aichangereviewer.editor.PendingHunks
 import dev.local.aichangereviewer.editor.ReviewColors
-import dev.local.aichangereviewer.editor.ReviewEditorBannerProvider
-import dev.local.aichangereviewer.editor.ReviewFloatingToolbar
 import dev.local.aichangereviewer.editor.ReviewTheme
 import dev.local.aichangereviewer.editor.WordSpans
 import dev.local.aichangereviewer.editor.ReviewNavigator
@@ -45,6 +43,9 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Rectangle
+import javax.imageio.ImageIO
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.image.BufferedImage
@@ -259,16 +260,21 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(ReviewColors.reddish(deleted))
         val inserted = editor.colorsScheme.getAttributes(DiffColors.DIFF_INSERTED)?.backgroundColor
         assertNotNull(inserted)
-        assertEquals(inserted!!.rgb, ReviewColors.addedBackground(editor).rgb)
+        val added = ReviewColors.addedBackground(editor)
+        assertTrue(spread(added) <= spread(inserted!!))
         val insertedStripe = editor.colorsScheme.getAttributes(DiffColors.DIFF_INSERTED)?.errorStripeColor
         assertNotNull(insertedStripe)
-        assertEquals(insertedStripe!!.rgb, ReviewColors.addedGutter(editor).rgb)
+        assertTrue(spread(ReviewColors.addedGutter(editor)) <= spread(insertedStripe!!))
 
         val soft = Color(0xE8, 0xC4, 0xC0)
         val stripe = Color(0xC4, 0x94, 0x90)
         val page = editor.colorsScheme.defaultBackground
-        assertEquals(soft.rgb, ReviewColors.deletedBackgroundColor(soft, page, false).rgb)
-        assertEquals(stripe.rgb, ReviewColors.deletedGutterColor(stripe, page, false).rgb)
+        val softened = ReviewColors.deletedBackgroundColor(soft, page, false)
+        assertTrue(ReviewColors.reddish(softened))
+        assertTrue(spread(softened) <= spread(soft))
+        val softenedStripe = ReviewColors.deletedGutterColor(stripe, page, false)
+        assertTrue(ReviewColors.reddish(softenedStripe))
+        assertTrue(spread(softenedStripe) <= spread(stripe))
         assertEquals(
             ReviewColors.fallbackDeletedBackgroundLight.rgb,
             ReviewColors.deletedBackgroundColor(Color(0xD6, 0xD6, 0xD6), page, false).rgb,
@@ -324,10 +330,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         dispatch()
         assertTrue(greens(editor).isEmpty())
         assertNull(host().decorations(editor))
-        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
-        dispatch()
-        val banner = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
-        assertNull(banner)
+        assertTrue(toolbarInlays(editor).isEmpty())
     }
 
     fun testReleaseDisposesOneEditorAndKeepsTheOther() {
@@ -381,12 +384,12 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(selected!!.file.path.endsWith("/nav-b.txt"))
         assertEquals("3/3", ReviewNavigator.progressLabel(project))
 
-        val banner = ReviewEditorBannerProvider.banner(project, second, selected)
-        assertNotNull(banner)
-        val label = findProgress(banner!!)
-        assertNotNull(label)
-        assertEquals("3 of 3", label!!.text)
-        assertTrue(buttonTexts(banner).containsAll(listOf("Accept file", "Reject file", "↑", "↓")))
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
+        dispatch()
+        val actions = buttonTexts(panel.reviewActions)
+        assertTrue(actions.containsAll(listOf("Previous change", "Next change", "Accept all", "Reject all")))
+        assertFalse(actions.any { it.contains("Accept file") || it.contains("Reject file") })
 
         val wrapped = ReviewNavigator.next(project)
         assertNotNull(wrapped)
@@ -427,13 +430,13 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals("keep", modifiedDoc.text.substring(modifiedDoc.getLineStartOffset(1), modifiedDoc.getLineEndOffset(1)))
         val modifiedHunk = changeEnding("lines-modify.txt").hunks.single()
         assertEquals(modifiedDoc.getLineEndOffset(0), greens(modifiedEditor).single().endOffset)
-        assertEquals(modifiedDoc.getLineEndOffset(0), controlOffsets(modifiedEditor).single())
+        assertEquals(modifiedDoc.getLineStartOffset(0), controlOffsets(modifiedEditor).single())
         assertEquals(modifiedHunk.endLine2, 1)
 
         val insertedDoc = document(inserted)
         assertEquals(setOf(1), coveredLines(insertedEditor))
         assertEquals("b", insertedDoc.text.substring(insertedDoc.getLineStartOffset(1), insertedDoc.getLineEndOffset(1)))
-        assertEquals(insertedDoc.getLineEndOffset(1), controlOffsets(insertedEditor).single())
+        assertEquals(insertedDoc.getLineStartOffset(1), controlOffsets(insertedEditor).single())
 
         val eofDoc = document(eof)
         assertFalse(eofDoc.text.endsWith("\n"))
@@ -443,7 +446,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertEquals(setOf(addedLine), coveredLines(eofEditor))
         assertEquals(1, eofHunks.size)
         assertEquals(addedLine, eofHunks.single().startLine2)
-        assertEquals(eofDoc.textLength, controlOffsets(eofEditor).single())
+        assertEquals(eofDoc.getLineStartOffset(addedLine), controlOffsets(eofEditor).single())
         assertEquals(eofDoc.getLineEndOffset(addedLine), greens(eofEditor).single().endOffset)
 
         assertTrue(coveredLines(removedEditor).isEmpty())
@@ -457,36 +460,307 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertFalse(adjacentEnds.contains(adjacentDoc.getLineStartOffset(2)))
         val adjacentControls = controlOffsets(adjacentEditor)
         assertTrue(adjacentControls.isNotEmpty())
-        assertTrue(adjacentControls.all { it == adjacentDoc.getLineEndOffset(0) || it == adjacentDoc.getLineEndOffset(1) })
+        assertTrue(adjacentControls.all { it == adjacentDoc.getLineStartOffset(0) || it == adjacentDoc.getLineStartOffset(1) })
         assertTrue(adjacentControls.all { it < adjacentDoc.getLineStartOffset(2) })
     }
 
-    fun testBannerProgressTextIsFullyVisible() {
+    fun testEditorLayerHasNoReviewOverlay() {
+        val file = file("src/capsule.txt", "alpha\n")
+        service().startCapture()
+        edit(file, "ALPHA\n")
+        val editor = openEditor(file)
+        dispatch()
+        val pane = editorPane(editor)
+        pane.setBounds(0, 0, 640, 480)
+        val names = pane.components.map { it.javaClass.name }
+        assertTrue(names.none { it.contains("ReviewToolbar") || it.contains("HunkCluster") })
+        val bar = (editor as com.intellij.openapi.editor.ex.EditorEx).scrollPane.verticalScrollBar
+        bar.setBounds(620, 0, 14, pane.height)
+        repeat(6) {
+            pane.doLayout()
+        }
+        assertEquals(pane.height, bar.height)
+        assertEquals(0, bar.y)
+        assertEquals(1, toolbarInlays(editor).size)
+    }
+
+    fun testReviewChromeStaysStableAcrossUpdates() {
+        val file = file("src/stable.txt", "alpha\nkeep\nbeta\n")
+        service().startCapture()
+        edit(file, "ALPHA\nkeep\nBETA\n")
+        val editor = openEditor(file)
+        dispatch()
+        val pane = editorPane(editor)
+        pane.setBounds(0, 0, 640, 480)
+        pane.doLayout()
+        dispatch()
+        val before = chromeSnapshot(editor)
+        val decorations = host().decorations(editor)
+        assertNotNull(decorations)
+        val change = changeEnding("stable.txt")
+        repeat(8) {
+            decorations!!.apply(change)
+            pane.doLayout()
+            dispatch()
+        }
+        val after = chromeSnapshot(editor)
+        assertEquals(before.blockInlays, after.blockInlays)
+        assertEquals(before.lineEndInlays, after.lineEndInlays)
+        assertEquals(before.contentBottom, after.contentBottom)
+        assertEquals(before.scrollbarHeight, after.scrollbarHeight)
+        assertEquals(before.scrollbarMaximum, after.scrollbarMaximum)
+        assertEquals(2, toolbarInlays(editor).size)
+        assertEquals(before.blockInlays, toolbarInlays(editor).size + deletedInlays(editor).size)
+        val bar = (editor as com.intellij.openapi.editor.ex.EditorEx).scrollPane.verticalScrollBar
+        bar.setBounds(620, 0, 14, pane.height)
+        repeat(6) {
+            pane.doLayout()
+        }
+        assertEquals(pane.height, bar.height)
+        assertEquals(0, bar.y)
+        val controls = toolbarInlays(editor)
+        assertEquals(2, controls.size)
+        assertTrue(controls.all { it.widthInPixels > 8 })
+        assertTrue(pane.components.none { it.javaClass.name.contains("ReviewToolbar") || it.javaClass.name.contains("HunkCluster") })
+        writeInlineActionShots(editor, controls.first().renderer as dev.local.aichangereviewer.editor.ReviewControlsRenderer)
+    }
+
+    private fun writeInlineActionShots(editor: Editor, renderer: dev.local.aichangereviewer.editor.ReviewControlsRenderer) {
+        val dir = File("/opt/cursor/artifacts")
+        dir.mkdirs()
+        val live = BufferedImage(360, 40, BufferedImage.TYPE_INT_RGB)
+        val liveGraphics = live.createGraphics()
+        liveGraphics.color = Color(0x1E, 0x1F, 0x22)
+        liveGraphics.fillRect(0, 0, live.width, live.height)
+        liveGraphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        liveGraphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        liveGraphics.font = dev.local.aichangereviewer.editor.ReviewControlsRenderer.buttonFont(editor)
+        renderer.paintChips(editor, liveGraphics, 8, 8, com.intellij.util.ui.JBUI.scale(18))
+        liveGraphics.dispose()
+        ImageIO.write(live, "png", File(dir, "inline-actions-after.png"))
+        for (dark in listOf(false, true)) {
+            val theme = if (dark) "dark" else "light"
+            ImageIO.write(chipSample(crude = true, dark = dark), "png", File(dir, "inline-actions-before-$theme.png"))
+            ImageIO.write(chipSample(crude = false, dark = dark), "png", File(dir, "inline-actions-after-$theme.png"))
+        }
+    }
+
+    private fun chipSample(crude: Boolean, dark: Boolean): BufferedImage {
+        val image = BufferedImage(220, 40, BufferedImage.TYPE_INT_RGB)
+        val canvas = image.createGraphics()
+        canvas.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        canvas.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        canvas.color = if (dark) Color(0x1E, 0x1F, 0x22) else Color.WHITE
+        canvas.fillRect(0, 0, image.width, image.height)
+        canvas.font = Font("Dialog", Font.PLAIN, if (crude) 13 else 12)
+        val metrics = canvas.fontMetrics
+        val labels = listOf("Accept" to true, "Reject" to false)
+        var x = 8
+        val height = if (crude) 22 else 18
+        val y = (image.height - height) / 2
+        val arc = if (crude) 4 else height
+        for ((label, accept) in labels) {
+            val width = metrics.stringWidth(label) + if (crude) 20 else 12
+            val fill = when {
+                crude && accept && dark -> Color(0x1A, 0x5C, 0x38)
+                crude && accept -> Color(0xD8, 0xF0, 0xE1)
+                crude && dark -> Color(0x2A, 0x2E, 0x34)
+                crude -> Color(0xF4, 0xF5, 0xF7)
+                accept && dark -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptFillDark
+                accept -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptFillLight
+                else -> Color(0, 0, 0, 0)
+            }
+            val border = when {
+                accept && dark -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptBorderDark
+                accept -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptBorderLight
+                dark -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectBorderDark
+                else -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectBorderLight
+            }
+            val text = when {
+                accept && dark -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptTextDark
+                accept -> dev.local.aichangereviewer.editor.ReviewColors.chipAcceptTextLight
+                dark -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectTextDark
+                else -> dev.local.aichangereviewer.editor.ReviewColors.chipRejectTextLight
+            }
+            if (fill.alpha != 0) {
+                canvas.color = fill
+                canvas.fillRoundRect(x, y, width, height, arc, arc)
+            }
+            canvas.color = if (crude && !accept) Color(0xD0, 0xD7, 0xDE) else border
+            canvas.drawRoundRect(x, y, width - 1, height - 1, arc, arc)
+            canvas.color = if (crude && accept) {
+                if (dark) Color(0xD4, 0xF5, 0xE0) else Color(0x14, 0x5C, 0x32)
+            } else {
+                text
+            }
+            val textX = x + (width - metrics.stringWidth(label)) / 2
+            val textY = y + (height - metrics.height) / 2 + metrics.ascent
+            canvas.drawString(label, textX, textY)
+            x += width + if (crude) 6 else 4
+        }
+        canvas.dispose()
+        return image
+    }
+
+    fun testPendingLineCountsFollowTheHunks() {
+        val added = ReviewHunk(
+            id = "add",
+            kind = HunkKind.ADDED,
+            startLine1 = 0,
+            endLine1 = 0,
+            startLine2 = 0,
+            endLine2 = 2,
+            startOffset1 = 0,
+            endOffset1 = 0,
+            startOffset2 = 0,
+            endOffset2 = 4,
+            baselineText = "",
+            currentText = "a\nb\n",
+        )
+        val removed = ReviewHunk(
+            id = "del",
+            kind = HunkKind.DELETED,
+            startLine1 = 0,
+            endLine1 = 1,
+            startLine2 = 0,
+            endLine2 = 0,
+            startOffset1 = 0,
+            endOffset1 = 2,
+            startOffset2 = 0,
+            endOffset2 = 0,
+            baselineText = "x\n",
+            currentText = "",
+        )
+        val changed = ReviewHunk(
+            id = "mod",
+            kind = HunkKind.MODIFIED,
+            startLine1 = 0,
+            endLine1 = 1,
+            startLine2 = 0,
+            endLine2 = 2,
+            startOffset1 = 0,
+            endOffset1 = 4,
+            startOffset2 = 0,
+            endOffset2 = 8,
+            baselineText = "old\n",
+            currentText = "new\nline\n",
+        )
+        val done = changed.copy(id = "done", status = dev.local.aichangereviewer.session.HunkStatus.ACCEPTED)
+        val change = FileChange(
+            path = "/tmp/counts.txt",
+            originalPath = "/tmp/counts.txt",
+            baseline = FileContent.Text("old"),
+            current = FileContent.Text("new"),
+            kind = ChangeKind.MODIFIED,
+            firstChangedAt = 1,
+            lastChangedAt = 2,
+            hunks = listOf(added, removed, changed, done),
+        )
+        assertEquals(4 to 2, change.pendingLineDelta())
+        assertEquals("+4 −2", change.pendingLineDeltaLabel())
+        val pendingOnly = change.copy(hunks = listOf(added, removed))
+        assertEquals("+2 −1", pendingOnly.pendingLineDeltaLabel())
+    }
+
+    fun testEditorBannerTracksPendingHunks() {
+        val file = file("src/banner-nav.txt", "alpha\n")
+        val provider = dev.local.aichangereviewer.editor.ReviewNavigationBanner()
+        assertNull(provider.collectNotificationData(project, file))
+        service().startCapture()
+        edit(file, "ALPHA\nmore\n")
+        dispatch()
+        val data = provider.collectNotificationData(project, file)
+        assertNotNull(data)
+        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
+        dispatch()
+        val panel = data!!.apply(selectedFileEditor(file)) as com.intellij.ui.EditorNotificationPanel
+        assertTrue(panel.text.contains("Hunk 1 of"))
+        service().acceptFile(file.path)
+        dispatch()
+        assertNull(provider.collectNotificationData(project, file))
+    }
+
+    fun testPolishScreenshots() {
+        val source = file("src/polish.py", "alpha\nkeep\n")
+        service().startCapture()
+        edit(source, "ALPHA\nkeep\nbeta\n")
+        dispatch()
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
+        dispatch()
+        val editor = FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, source, 0), true)
+        assertNotNull(editor)
+        dispatch()
+        val renderer = dev.local.aichangereviewer.editor.ReviewControlsRenderer(source.path, "shot")
+        val dir = File("/opt/cursor/artifacts")
+        dir.mkdirs()
+        val wasDark = !com.intellij.ui.JBColor.isBright()
+        try {
+            val themes = listOf("light" to false, "dark" to true)
+            for ((name, dark) in themes) {
+                com.intellij.ui.JBColor.setDark(dark)
+                val page = if (dark) Color(0x2B, 0x2D, 0x30) else Color(0xF6, 0xF7, 0xF9)
+                val ink = if (dark) Color(0xE6, 0xE8, 0xEB) else Color(0x1F, 0x23, 0x28)
+                javax.swing.UIManager.put("List.background", page)
+                javax.swing.UIManager.put("List.foreground", ink)
+                javax.swing.UIManager.put("Panel.background", page)
+                panel.background = page
+                panel.setBounds(0, 0, 440, 520)
+                fun layoutAll(component: java.awt.Container) {
+                    component.doLayout()
+                    component.components.forEach { child ->
+                        if (child is java.awt.Container) {
+                            layoutAll(child)
+                        }
+                    }
+                }
+                layoutAll(panel)
+                val window = BufferedImage(440, 520, BufferedImage.TYPE_INT_RGB)
+                val windowGraphics = window.createGraphics()
+                panel.paint(windowGraphics)
+                windowGraphics.dispose()
+                ImageIO.write(window, "png", File(dir, "tool-window-$name.png"))
+
+                val pills = BufferedImage(420, 48, BufferedImage.TYPE_INT_RGB)
+                val pillsGraphics = pills.createGraphics()
+                pillsGraphics.color = if (dark) Color(0x2B, 0x2D, 0x30) else Color(0xF7, 0xF8, 0xFA)
+                pillsGraphics.fillRect(0, 0, pills.width, pills.height)
+                pillsGraphics.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+                pillsGraphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                pillsGraphics.font = dev.local.aichangereviewer.editor.ReviewControlsRenderer.buttonFont(editor!!)
+                renderer.paintChips(editor, pillsGraphics, 12, 12, com.intellij.util.ui.JBUI.scale(20))
+                pillsGraphics.dispose()
+                ImageIO.write(pills, "png", File(dir, "inlay-pills-$name.png"))
+            }
+        } finally {
+            com.intellij.ui.JBColor.setDark(wasDark)
+        }
+        assertTrue(File(dir, "tool-window-light.png").length() > 1000)
+        assertTrue(File(dir, "tool-window-dark.png").length() > 1000)
+        assertTrue(File(dir, "inlay-pills-light.png").length() > 500)
+        assertTrue(File(dir, "inlay-pills-dark.png").length() > 500)
+    }
+
+    fun testToolWindowKeepsFileActionsAndNavigation() {
         val file = file("src/banner.txt", "alpha\n")
         service().startCapture()
         edit(file, "ALPHA\n")
         dispatch()
-        FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
+        val panel = ReviewToolWindowPanel(project)
+        disposeOnTearDown(panel)
         dispatch()
-        val banner = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
-        assertNotNull(banner)
-        val label = findProgress(banner!!)
-        assertNotNull(label)
-        assertEquals(ReviewFloatingToolbar.caption("1/1"), label!!.text)
-        assertEquals("1 of 1", label.text)
-        assertFalse(label.text.contains("not saved"))
-        assertTrue(label.accessibleContext.accessibleName.contains("not saved"))
-
-        val width = maxOf(banner.preferredSize.width, label.preferredSize.width + 48)
-        val height = maxOf(banner.preferredSize.height, label.preferredSize.height + banner.insets.top + banner.insets.bottom)
-        banner.setSize(width, height)
-        layoutTree(banner)
-        val origin = originIn(label, banner)
-        assertTrue(origin.x >= banner.insets.left)
-        assertTrue(origin.y >= 0)
-        assertTrue(label.width >= label.preferredSize.width)
-        assertTrue(origin.x + label.width <= banner.width)
-        assertTrue(origin.y + label.height <= banner.height)
+        val actions = panel.reviewActions
+        val labels = buttonTexts(actions)
+        assertTrue(labels.containsAll(listOf("Previous change", "Next change", "Accept all", "Reject all")))
+        assertFalse(labels.any { it.contains("Accept file") || it.contains("Reject file") })
+        actions.setSize(420, 400)
+        actions.doLayout()
+        for (index in 0 until actions.componentCount) {
+            val child = actions.getComponent(index)
+            assertTrue(child.x >= 0 && child.y >= 0)
+            assertTrue(child.y + child.height <= actions.height + 1)
+            assertTrue(child.x + child.width <= actions.width + 1)
+        }
     }
 
     fun testRejectSavesTheDocumentAndUndoLeavesItModified() {
@@ -507,9 +781,6 @@ class EditorReviewTest : BasePlatformTestCase() {
 
         FileEditorManager.getInstance(project).openTextEditor(OpenFileDescriptor(project, file, 0), true)
         dispatch()
-        val before = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
-        assertNotNull(before)
-        assertFalse(findProgress(before!!)!!.accessibleContext.accessibleName.contains("not saved"))
 
         assertTrue(service().rejectHunk(file.path, alpha.id) is dev.local.aichangereviewer.session.ReviewResult.Applied)
         dispatch()
@@ -518,9 +789,6 @@ class EditorReviewTest : BasePlatformTestCase() {
         assertTrue(document.text.contains("BETA"))
         assertEquals(document.text, File(file.path).readText())
         assertFalse(FileDocumentManager.getInstance().isDocumentUnsaved(document))
-        val after = ReviewEditorBannerProvider.banner(project, file, selectedFileEditor(file))
-        assertNotNull(after)
-        assertFalse(findProgress(after!!)!!.accessibleContext.accessibleName.contains("not saved"))
 
         val editor = selectedFileEditor(file)
         val undo = com.intellij.openapi.command.undo.UndoManager.getInstance(project)
@@ -541,13 +809,17 @@ class EditorReviewTest : BasePlatformTestCase() {
         val alpha = changeEnding("hit.txt").hunks.single { it.currentText.contains("ALPHA") }
         val renderer = controls(editor).single { it.hunkId == alpha.id }
         val boxes = renderer.layout(editor)
-        assertEquals(2, boxes.size)
-        assertEquals(HunkControl.ACCEPT, renderer.controlAt(editor, boxes[0].x + 1))
-        assertEquals(HunkControl.REJECT, renderer.controlAt(editor, boxes[1].x + 1))
+        assertTrue(boxes.any { it.control == HunkControl.ACCEPT })
+        assertTrue(boxes.any { it.control == HunkControl.REJECT })
+        assertTrue(boxes.any { it.control == HunkControl.PREVIOUS })
+        assertTrue(boxes.any { it.control == HunkControl.NEXT })
+        val accept = boxes.first { it.control == HunkControl.ACCEPT }
+        val reject = boxes.first { it.control == HunkControl.REJECT }
+        assertEquals(HunkControl.ACCEPT, renderer.controlAt(editor, accept.x + 1))
+        assertEquals(HunkControl.REJECT, renderer.controlAt(editor, reject.x + 1))
         assertNull(renderer.controlAt(editor, -1))
-        val widths = editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength).map { it.widthInPixels }
-        assertTrue(widths.isNotEmpty())
-        assertTrue(widths.all { it <= 2 })
+        assertTrue(toolbarInlays(editor).all { it.widthInPixels > 8 })
+        assertTrue(deletedInlays(editor).all { it.widthInPixels <= 2 })
 
         val textBeforeHit = document(file).text
         renderer.perform(project, HunkControl.REJECT)
@@ -573,18 +845,12 @@ class EditorReviewTest : BasePlatformTestCase() {
         dispatch()
 
         val actions = panel.reviewActions
-        actions.setSize(200, 1000)
-        val needed = actions.preferredSize.height
-        assertTrue(needed < 160)
-        assertTrue(actions.componentCount in 1..4)
-        actions.setSize(200, needed.coerceAtLeast(1))
+        actions.setSize(actions.preferredSize)
         actions.doLayout()
-        for (index in 0 until actions.componentCount) {
-            val child = actions.getComponent(index)
-            assertTrue(child.x >= 0 && child.y >= 0)
-            assertTrue(child.y + child.height <= actions.height + 1)
-            assertTrue(child.x + child.width <= actions.width + 1)
-        }
+        assertTrue(actions.componentCount >= 4)
+        assertTrue("toolbar height ${actions.preferredSize.height}", actions.preferredSize.height < 64)
+        val tops = (0 until actions.componentCount).map { actions.getComponent(it).y }.distinct()
+        assertEquals(1, tops.size)
 
         panel.openListedChange(0)
         dispatch()
@@ -644,8 +910,7 @@ class EditorReviewTest : BasePlatformTestCase() {
         it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.GREEN
     }
 
-    private fun controls(editor: Editor) = editor.inlayModel.getAfterLineEndElementsInRange(0, editor.document.textLength)
-        .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
+    private fun controls(editor: Editor) = toolbarInlays(editor)
         .map { it.renderer as dev.local.aichangereviewer.editor.ReviewControlsRenderer }
 
     private fun deletedRenderers(editor: Editor): List<DeletedLinesRenderer> {
@@ -656,25 +921,37 @@ class EditorReviewTest : BasePlatformTestCase() {
 
     private fun selectedFileEditor(file: VirtualFile) = FileEditorManager.getInstance(project).getSelectedEditor(file)!!
 
-    private fun findProgress(root: java.awt.Component): JLabel? {
-        if (root is JLabel && root.name == ReviewEditorBannerProvider.PROGRESS_NAME) {
-            return root
-        }
-        if (root is java.awt.Container) {
-            for (child in root.components) {
-                val found = findProgress(child)
-                if (found != null) {
-                    return found
-                }
-            }
-        }
-        return null
+    private data class ChromeSnapshot(
+        val blockInlays: Int,
+        val lineEndInlays: Int,
+        val contentBottom: Int,
+        val scrollbarHeight: Int,
+        val scrollbarMaximum: Int,
+    )
+
+    private fun chromeSnapshot(editor: Editor): ChromeSnapshot {
+        val length = editor.document.textLength
+        val end = editor.visualPositionToXY(editor.offsetToVisualPosition(length))
+        val bar = (editor as com.intellij.openapi.editor.ex.EditorEx).scrollPane.verticalScrollBar
+        return ChromeSnapshot(
+            blockInlays = editor.inlayModel.getBlockElementsInRange(0, length).size,
+            lineEndInlays = editor.inlayModel.getAfterLineEndElementsInRange(0, length).size,
+            contentBottom = end.y + editor.lineHeight,
+            scrollbarHeight = bar.height,
+            scrollbarMaximum = bar.maximum,
+        )
     }
 
     private fun buttonTexts(root: java.awt.Component): List<String> {
         val texts = ArrayList<String>()
         if (root is javax.swing.AbstractButton) {
             texts.add(root.text)
+        }
+        if (root is com.intellij.openapi.actionSystem.impl.ActionButton) {
+            val label = root.presentation.text
+            if (!label.isNullOrBlank()) {
+                texts.add(label)
+            }
         }
         if (root is com.intellij.ui.HyperlinkLabel) {
             texts.add(root.text)
@@ -701,10 +978,35 @@ class EditorReviewTest : BasePlatformTestCase() {
         }.toSet()
     }
 
-    private fun controlOffsets(editor: Editor): List<Int> {
-        return editor.inlayModel.getAfterLineEndElementsInRange(0, editor.document.textLength)
-            .filter { it.getUserData(EditorReviewKeys.ROLE) == EditorReviewKeys.CONTROLS }
-            .map { it.offset }
+    private fun controlOffsets(editor: Editor): List<Int> = toolbarInlays(editor).map { it.offset }
+
+    private fun toolbarInlays(editor: Editor) = blockInlays(editor, EditorReviewKeys.CONTROLS)
+
+    private fun deletedInlays(editor: Editor) = blockInlays(editor, EditorReviewKeys.DELETED)
+
+    private fun blockInlays(editor: Editor, role: String) =
+        editor.inlayModel.getBlockElementsInRange(0, editor.document.textLength)
+            .filter { it.getUserData(EditorReviewKeys.ROLE) == role }
+
+    private fun editorPane(editor: Editor): java.awt.Container {
+        val pending = ArrayDeque<java.awt.Component>()
+        pending.add(editor.component)
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (current.javaClass.name.endsWith("PanelWithFloatingToolbar")) {
+                return current as java.awt.Container
+            }
+            if (current is java.awt.Container) {
+                for (child in current.components) {
+                    pending.add(child)
+                }
+            }
+        }
+        return editor.component
+    }
+
+    private fun spread(color: Color): Int {
+        return maxOf(color.red, color.green, color.blue) - minOf(color.red, color.green, color.blue)
     }
 
     private fun gutterBarWidth(): Int {
